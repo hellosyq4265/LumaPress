@@ -1,12 +1,13 @@
 <script setup lang="ts">
-// Picks a saved profile; empty means the server's default profile.
+// Picks a saved profile; empty means the server's default profile, unless
+// one is `required`.
 import { computed } from 'vue'
 import { NSelect } from 'naive-ui'
 import type { SavedProfile } from '../api/types'
 import { ENCODER_LABEL } from '../logic/format'
 import { profiles, settings, system } from '../stores/resources'
 
-defineProps<{ value: string | null; clearable?: boolean }>()
+defineProps<{ value: string | null; clearable?: boolean; required?: boolean }>()
 const emit = defineEmits<{ 'update:value': [v: string | null] }>()
 
 profiles.use()
@@ -38,7 +39,7 @@ const options = computed(() =>
     :options="options"
     :loading="profiles.loading.value && !profiles.data.value"
     :clearable="clearable"
-    :placeholder="defaultId ? `默认方案（${defaultId}）` : '默认方案'"
+    :placeholder="required ? '选择一个方案' : defaultId ? `默认方案（${defaultId}）` : '默认方案'"
     @update:value="(v: string | null) => emit('update:value', v)"
   />
 </template>

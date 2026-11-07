@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { ServerEvent } from '../api/types'
-import { connectEvents, type ConnectionState, type EventSourceLike } from './events'
+import {
+  connectEvents,
+  webSocketSource,
+  type ConnectionState,
+  type EventSourceLike,
+  type Transport,
+  type WebSocketLike,
+} from './events'
 
 class FakeSource implements EventSourceLike {
   readyState = 0
@@ -8,7 +15,7 @@ class FakeSource implements EventSourceLike {
   onerror: ((ev: Event) => unknown) | null = null
   closed = false
   listeners = new Map<string, ((ev: MessageEvent) => void)[]>()
-  constructor(readonly url: string) {}
+  constructor(readonly transport: Transport) {}
   addEventListener(type: string, fn: (ev: MessageEvent) => void) {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn])
   }
@@ -25,8 +32,9 @@ class FakeSource implements EventSourceLike {
   }
 }
 
-/** Defaults: ready within 5 s, quiet 20 s, retest after 120 s, polls every 4 s. */
-function setup() {
+/** Defaults: ready within 5 s, quiet 20 s, retest after 120 s, polls every 4 s;
+ * SSE only unless `transports` says otherwise. */
+function setup(transports: Transport[] = ['sse']) {
   const sources: FakeSource[] = []
   const events: ServerEvent[] = []
   const states: ConnectionState[] = []
@@ -42,8 +50,9 @@ function setup() {
       poll: () => polls++,
     },
     {
-      create: (url) => {
-        const s = new FakeSource(url)
+      transports,
+      create: (transport) => {
+        const s = new FakeSource(transport)
         sources.push(s)
         return s
       },
@@ -80,7 +89,7 @@ describe('connectEvents', () => {
   it('reloads on ready and lagged, and forwards events', () => {
     const t = setup()
     const s = t.last()
-    expect(s.url).toBe('api/events')
+    expect(s.transport).toBe('sse')
     expect(t.states).toEqual(['connecting'])
     s.emit('ready', {})
     expect(t.states).toEqual(['connecting', 'open'])
@@ -164,11 +173,106 @@ describe('connectEvents', () => {
     expect(t.states.at(-1)).toBe('open')
   })
 
+  it('uses the WebSocket first, and SSE when the upgrade is refused', () => {
+    const t = setup(['ws', 'sse'])
+    expect(t.last().transport).toBe('ws')
+    t.last().emit('ready', {})
+    expect(t.states).toEqual(['connecting', 'open'])
+
+    const u = setup(['ws', 'sse'])
+    u.last().fail()
+    // Straight to SSE, without waiting or showing "reconnecting".
+    expect(u.pending()).toEqual([0])
+    u.fire(0)
+    expect(u.sources).toHaveLength(2)
+    expect(u.sources[0].closed).toBe(true)
+    expect(u.last().transport).toBe('sse')
+    expect(u.states).toEqual(['connecting', 'connecting'])
+    u.last().emit('ready', {})
+    expect(u.states.at(-1)).toBe('open')
+    expect(u.pending()).toEqual([20000])
+    // A dropped stream reconnects with the transport that worked.
+    u.last().fail()
+    u.fire(3000)
+    expect(u.last().transport).toBe('sse')
+  })
+
+  it('tries SSE when the WebSocket is held back, and polls only when both are', () => {
+    const t = setup(['ws', 'sse'])
+    t.fire(5000)
+    t.fire(0)
+    expect(t.last().transport).toBe('sse')
+    expect(t.polls()).toBe(0)
+    t.fire(5000)
+    expect(t.states.at(-1)).toBe('polling')
+    expect(t.polls()).toBe(1)
+    expect(t.pending()).toEqual([4000, 120000])
+    // The retest starts over with the WebSocket.
+    t.fire(120000)
+    expect(t.last().transport).toBe('ws')
+    t.last().emit('ready', {})
+    expect(t.states.at(-1)).toBe('open')
+    expect(t.pending()).toEqual([20000])
+  })
+
+  it('waits before another round when every transport fails', () => {
+    const t = setup(['ws', 'sse'])
+    t.last().fail()
+    t.fire(0)
+    t.last().fail()
+    expect(t.sources).toHaveLength(2)
+    expect(t.states.at(-1)).toBe('reconnecting')
+    expect(t.pending()).toEqual([3000, 5000])
+    t.fire(3000)
+    expect(t.last().transport).toBe('ws')
+  })
+
   it('closes for good when stopped', () => {
     const t = setup()
     t.last().fail()
     t.stop()
     expect(t.sources[0].closed).toBe(true)
     expect(t.pending()).toEqual([])
+  })
+})
+
+class FakeWebSocket implements WebSocketLike {
+  readyState = 0
+  onopen: ((ev: Event) => unknown) | null = null
+  onmessage: ((ev: MessageEvent) => unknown) | null = null
+  onclose: ((ev: CloseEvent) => unknown) | null = null
+  closed = false
+  close() {
+    this.closed = true
+    this.readyState = 3
+  }
+  receive(data: string) {
+    this.onmessage?.({ data } as MessageEvent)
+  }
+}
+
+describe('webSocketSource', () => {
+  it('dispatches each message under its event name, and reports a close as an error', () => {
+    const ws = new FakeWebSocket()
+    const s = webSocketSource(ws)
+    const got: [string, string][] = []
+    for (const name of ['ready', 'task_deleted']) {
+      s.addEventListener(name, (ev) => got.push([name, ev.data]))
+    }
+    let errors = 0
+    s.onerror = () => errors++
+    ws.receive('{"event":"ready"}')
+    ws.receive('{"event":"task_deleted","id":4}')
+    ws.receive('{"event":"ping"}')
+    ws.receive('not json')
+    expect(got).toEqual([
+      ['ready', '{"event":"ready"}'],
+      ['task_deleted', '{"event":"task_deleted","id":4}'],
+    ])
+    s.close()
+    expect(ws.closed).toBe(true)
+    expect(s.readyState).toBe(2)
+    ws.onclose?.({} as CloseEvent)
+    expect(errors).toBe(1)
   })
 })

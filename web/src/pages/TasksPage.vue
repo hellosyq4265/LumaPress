@@ -1,13 +1,15 @@
 <script setup lang="ts">
 // The one task queue (decisions doc): running and queued first, then what
 // awaits a decision, then history. Phones get the same list with cancel only.
+// A 小组's recommendation (ADR 0015) carries its transcodes beneath it.
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NButton, NEmpty, NSpin, NTab, NTabs, NTag } from 'naive-ui'
 import TaskCard from '../components/TaskCard.vue'
 import TaskDetail from '../components/TaskDetail.vue'
 import { errorMessage } from '../logic/errors'
-import { FOLDED_CARDS, countByView, foldQueue, tasksIn, type View } from '../logic/tasks'
+import { stateCounts } from '../logic/format'
+import { FOLDED_CARDS, countByView, foldQueue, unitsIn, type Unit, type View } from '../logic/tasks'
 import { loadMoreFinished, moreFinished, tasks, tasksError, tasksLoaded } from '../stores/tasks'
 import { useIsMobile } from '../stores/ui'
 
@@ -35,8 +37,8 @@ function setQuery(q: Record<string, string | undefined>) {
 
 const counts = computed(() => countByView(tasks.values()))
 const list = computed(() => {
-  const all = tasksIn(tasks.values(), view.value)
-  return batch.value === null ? all : all.filter((t) => t.batch_id === batch.value)
+  const all = unitsIn(tasks.values(), view.value)
+  return batch.value === null ? all : all.filter((u) => u.task.batch_id === batch.value)
 })
 const current = computed(() => VIEWS.find((v) => v.key === view.value)!)
 
@@ -46,6 +48,18 @@ watch([view, batch], () => (unfolded.value = false))
 const folded = computed(() =>
   view.value === 'active' ? foldQueue(list.value, unfolded.value) : { shown: list.value, hidden: 0 },
 )
+
+// A 小组's transcodes fold to a count; running ones and those awaiting a
+// decision always show.
+const openGroups = ref(new Set<number>())
+function toggleGroup(id: number) {
+  const s = new Set(openGroups.value)
+  if (!s.delete(id)) s.add(id)
+  openGroups.value = s
+}
+function shownMembers(u: Unit) {
+  return openGroups.value.has(u.task.id) ? u.members : u.members.filter((t) => t.state === 'running' || t.state === 'pending')
+}
 
 const loadingMore = ref(false)
 const moreError = ref<string | null>(null)
@@ -77,14 +91,28 @@ async function more() {
   <NSpin v-else-if="!tasksLoaded" class="gap" />
   <NEmpty v-else-if="list.length === 0" :description="current.empty" class="empty" />
   <div v-else class="list">
-    <TaskCard
-      v-for="t in folded.shown"
-      :key="t.id"
-      :task="t"
-      :mobile="mobile"
-      @open="(id) => setQuery({ task: String(id) })"
-      @batch="(id) => setQuery({ batch: String(id) })"
-    />
+    <template v-for="u in folded.shown" :key="u.task.id">
+      <TaskCard
+        :task="u.task"
+        :mobile="mobile"
+        @open="(id) => setQuery({ task: String(id) })"
+        @batch="(id) => setQuery({ batch: String(id) })"
+      />
+      <div v-if="u.members.length" class="members">
+        <NButton text size="small" class="members-toggle" @click="toggleGroup(u.task.id)">
+          {{ openGroups.has(u.task.id) ? '收起' : shownMembers(u).length < u.members.length ? '展开' : '' }}
+          {{ u.members.length }} 个转码：{{ stateCounts(u.members) }}
+        </NButton>
+        <TaskCard
+          v-for="m in shownMembers(u)"
+          :key="m.id"
+          :task="m"
+          :mobile="mobile"
+          @open="(id) => setQuery({ task: String(id) })"
+          @batch="(id) => setQuery({ batch: String(id) })"
+        />
+      </div>
+    </template>
   </div>
 
   <div v-if="tasksLoaded && view === 'active' && list.length > FOLDED_CARDS" class="more">
@@ -122,6 +150,18 @@ async function more() {
   flex-direction: column;
   gap: 10px;
   margin-top: 12px;
+}
+.members {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: -4px 0 0 16px;
+  padding-left: 12px;
+  border-left: 2px solid rgba(128, 128, 128, 0.25);
+}
+.members-toggle {
+  align-self: flex-start;
+  font-size: 13px;
 }
 .more {
   margin: 16px 0;

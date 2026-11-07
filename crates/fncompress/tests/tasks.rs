@@ -28,6 +28,7 @@ fn batch(dir: &std::path::Path) -> BatchRequest {
         include_attempted: false,
         files: None,
         scan_id: None,
+        group_recommend: None,
     }
 }
 

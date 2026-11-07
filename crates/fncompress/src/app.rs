@@ -34,9 +34,10 @@ use crate::{
     db::{Db, NewAttempt, SqliteProbeCache},
     error::{AppError, AppResult},
     events::{Event, Events, ScanPhase, ScanProgress},
+    group::{self, FileFacts, GroupInfo, GroupPreview, GroupRecommend},
     model::{
-        Attempt, AttemptKind, NewTask, RecommendChoice, SavedProfile, Task, TaskKind, TaskSource,
-        TaskState,
+        Attempt, AttemptKind, NewGroup, NewTask, RecommendChoice, SavedProfile, Task, TaskKind,
+        TaskSource, TaskState,
     },
     scan::{self, Excludes, ScreenOptions, SkippedFile},
     scheduler::{self, Scheduler},
@@ -156,6 +157,11 @@ pub struct BatchRequest {
     /// Sent back in `scan_progress` events while the request runs.
     #[serde(default)]
     pub scan_id: Option<String>,
+    /// 按子文件夹分别推荐 (ADR 0015): each 小组 is recommended first and
+    /// its transcodes take the picked quality. `profile_id` must name the
+    /// base profile then.
+    #[serde(default)]
+    pub group_recommend: Option<GroupRecommend>,
 }
 
 fn yes() -> bool {
@@ -184,6 +190,8 @@ pub struct BatchPreview {
     /// transcodes already queued or running there. A short volume does not
     /// stop the batch: its tasks wait in the queue until space is freed.
     pub space: Vec<VolumeEstimate>,
+    /// With `group_recommend`: the 小组 of `files`, which they make up.
+    pub groups: Option<Vec<GroupPreview>>,
 }
 
 /// What a transcode of this file would do, for the "new transcode" form.
@@ -412,17 +420,7 @@ impl App {
             )
             .with_details(json!({ "task_id": id })));
         }
-        let scorer = self.scorer_status()?;
-        if !scorer.available {
-            return Err(AppError::conflict(
-                "scoring_unavailable",
-                format!(
-                    "评分工具不可用（{}）：{}",
-                    scorer.ffmpeg.display(),
-                    scorer.error.unwrap_or_default()
-                ),
-            ));
-        }
+        self.require_scorer()?;
         self.enqueue(&NewTask {
             kind: TaskKind::Recommend,
             source: TaskSource::Manual,
@@ -436,11 +434,32 @@ impl App {
     }
 
     /// Saves a candidate of a recommendation awaiting a choice as a new
-    /// profile and, if asked, queues a transcode of the source with it.
+    /// profile and, if asked, queues a transcode of the source with it. A
+    /// 小组's finished recommendation saves one the same way, once; its
+    /// transcodes are queued already.
     pub fn choose(&self, id: i64, req: &ChooseRequest) -> AppResult<ChooseResult> {
         let _guard = self.closing(id)?;
         let task = self.task(id)?;
-        if task.kind != TaskKind::Recommend || task.state != TaskState::AwaitingChoice {
+        let group = task.group.is_some();
+        if group {
+            if task.choice.is_some() {
+                return Err(AppError::conflict(
+                    "already_saved",
+                    format!("任务 #{id} 的候选已保存为配置方案"),
+                ));
+            }
+            if req.transcode {
+                return Err(AppError::bad_request(
+                    "bad_request",
+                    "按子文件夹推荐的转码已在这组任务里",
+                ));
+            }
+        }
+        let open = match group {
+            true => task.state.is_final() && task.recommendation.is_some(),
+            false => task.state == TaskState::AwaitingChoice,
+        };
+        if task.kind != TaskKind::Recommend || !open {
             return Err(AppError::conflict(
                 "not_awaiting_choice",
                 format!("任务 #{id} 不是待选择的样片推荐"),
@@ -464,11 +483,13 @@ impl App {
                 format!("{what} 不是这次推荐的候选"),
             ));
         }
-        let file = task
-            .path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        // A 小组 is named after its directory, not the file that was sampled.
+        let file = match &task.group {
+            Some(g) => g.dir.file_name(),
+            None => task.path.file_stem(),
+        }
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
         let q = req.quality;
         let profile_id = req
             .profile_id
@@ -517,7 +538,11 @@ impl App {
             profile_id,
             transcode_task: transcode.as_ref().map(|t| t.id),
         };
-        if !self.db.choose(id, &choice)? {
+        let stored = match group {
+            true => self.db.set_choice(id, &choice)?,
+            false => self.db.choose(id, &choice)?,
+        };
+        if !stored {
             return Err(AppError::conflict(
                 "not_awaiting_choice",
                 format!("任务 #{id} 已不在待选择状态"),
@@ -547,8 +572,21 @@ impl App {
                 format!("{} 不是目录", dir.display()),
             ));
         }
+        if let Some(opts) = &req.group_recommend {
+            if req.profile_id.is_none() {
+                return Err(AppError::bad_request(
+                    "bad_request",
+                    "按子文件夹推荐要选一个基础方案",
+                ));
+            }
+            opts.validate()
+                .map_err(|m| AppError::bad_request("bad_request", m))?;
+        }
         let snapshot = self.snapshot(req.profile_id.as_deref())?;
-        let fingerprint = snapshot.profile.fingerprint();
+        let fingerprint = match &req.group_recommend {
+            Some(opts) => opts.fingerprint(&snapshot.profile),
+            None => snapshot.profile.fingerprint(),
+        };
         let prober = self.prober(&snapshot.global);
         let opts = ScreenOptions {
             force: req.force,
@@ -571,6 +609,16 @@ impl App {
                 Err(s) => skipped.push(s),
             }
         }
+        let groups = match req.group_recommend {
+            Some(_) => {
+                let (facts, refused) = self.file_facts(&prober, &snapshot, &files, req.force)?;
+                skipped.extend(refused);
+                skipped.sort_by(|a, b| a.path.cmp(&b.path));
+                files = facts.iter().map(|f| f.path.clone()).collect();
+                Some(group::group_files(facts))
+            }
+            None => None,
+        };
         let sized: Vec<_> = files
             .iter()
             .filter_map(|p| space::size_of(p).map(|s| (p.clone(), s)))
@@ -582,8 +630,70 @@ impl App {
             files,
             skipped,
             space,
+            groups,
         };
         Ok((preview, snapshot))
+    }
+
+    /// What grouping needs of each file: picture size, route and bitrate.
+    /// A file the route refuses (保护性跳过) is skipped, as it would be
+    /// when transcoded.
+    fn file_facts(
+        &self,
+        prober: &Prober,
+        snapshot: &SettingsSnapshot,
+        files: &[PathBuf],
+        force: bool,
+    ) -> AppResult<(Vec<FileFacts>, Vec<SkippedFile>)> {
+        let available = (!self.encoders.is_empty()).then(|| self.available_encoders());
+        let mut facts = Vec::new();
+        let mut skipped = Vec::new();
+        for path in files {
+            let skip = |code, message| SkippedFile {
+                path: path.clone(),
+                code,
+                message,
+            };
+            let info = match prober.probe(path, ProbeDepth::Quick, None) {
+                Ok(info) => info,
+                Err(e) => {
+                    skipped.push(skip("probe_failed", format!("探测失败：{e}")));
+                    continue;
+                }
+            };
+            let dovi_unavailable = match info.dynamic_range() {
+                DynamicRange::DolbyVision => self.dovi_status()?.error,
+                _ => None,
+            };
+            let opts = RouteOptions {
+                force,
+                available: available.as_deref(),
+                dovi_unavailable: dovi_unavailable.as_deref(),
+            };
+            let plan = match route::plan(&info, path, &snapshot.profile, &opts) {
+                Ok(plan) => plan,
+                Err(reason) => {
+                    skipped.push(skip("protective_skip", reason.message));
+                    continue;
+                }
+            };
+            let Some(video) = info.stream(plan.video_index).and_then(|s| s.video.as_ref()) else {
+                skipped.push(skip("probe_failed", "没有视频流".into()));
+                continue;
+            };
+            let bitrate = info.format.bit_rate.or_else(|| {
+                let secs = info.format.duration_s.filter(|d| *d > 0.0)?;
+                Some((info.identity.size as f64 * 8.0 / secs) as u64)
+            });
+            facts.push(FileFacts {
+                path: path.clone(),
+                width: video.width,
+                height: video.height,
+                range: group::range_label(&plan.dynamic_range),
+                bitrate,
+            });
+        }
+        Ok((facts, skipped))
     }
 
     /// What a folder batch would queue, without queueing anything.
@@ -594,9 +704,17 @@ impl App {
     /// Queues a folder batch: the batch and its tasks in one transaction,
     /// announced with one `batch_created` event.
     pub fn submit_batch(&self, req: &BatchRequest) -> AppResult<BatchResult> {
+        if req.group_recommend.is_some() {
+            self.require_scorer()?;
+        }
         let (screened, snapshot) = self.screen_batch(req)?;
         let n = screened.files.len();
         ScanReport::new(&self.events, req.scan_id.as_deref()).send(ScanPhase::Queueing, n, n);
+        if let (Some(opts), Some(groups)) = (&req.group_recommend, &screened.groups) {
+            let new = new_groups(groups, opts, &snapshot, req.force);
+            let (batch_id, tasks) = self.db.insert_groups(&screened.dir, &new)?;
+            return Ok(self.batch_created(batch_id, tasks, screened.skipped));
+        }
         let new: Vec<_> = screened
             .files
             .into_iter()
@@ -612,6 +730,16 @@ impl App {
             })
             .collect();
         let (batch_id, tasks) = self.db.insert_batch(&screened.dir, &new)?;
+        Ok(self.batch_created(batch_id, tasks, screened.skipped))
+    }
+
+    /// Announces a queued batch with one `batch_created` event.
+    fn batch_created(
+        &self,
+        batch_id: i64,
+        tasks: Vec<Task>,
+        skipped: Vec<SkippedFile>,
+    ) -> BatchResult {
         if !tasks.is_empty() {
             self.events.send(Event::BatchCreated {
                 batch_id,
@@ -619,11 +747,27 @@ impl App {
             });
             self.scheduler.wake();
         }
-        Ok(BatchResult {
+        BatchResult {
             batch_id,
             tasks,
-            skipped: screened.skipped,
-        })
+            skipped,
+        }
+    }
+
+    /// Refuses when 样片推荐 cannot score.
+    fn require_scorer(&self) -> AppResult<()> {
+        let scorer = self.scorer_status()?;
+        if scorer.available {
+            return Ok(());
+        }
+        Err(AppError::conflict(
+            "scoring_unavailable",
+            format!(
+                "评分工具不可用（{}）：{}",
+                scorer.ffmpeg.display(),
+                scorer.error.unwrap_or_default()
+            ),
+        ))
     }
 
     pub fn preview(
@@ -671,14 +815,21 @@ impl App {
         })
     }
 
-    /// Cancels a queued or running task. A running task reaches
-    /// `cancelled` once FFmpeg has been stopped.
+    /// Cancels a queued, running or recommendation-awaiting task. A running
+    /// task reaches `cancelled` once FFmpeg has been stopped. Cancelling a
+    /// 小组's recommendation cancels the transcodes waiting for it.
     pub fn cancel(&self, id: i64) -> AppResult<Task> {
         let task = self.task(id)?;
-        if self
-            .db
-            .transition(id, TaskState::Queued, TaskState::Cancelled)?
-        {
+        let from = match task.state {
+            TaskState::AwaitingRecommend => TaskState::AwaitingRecommend,
+            _ => TaskState::Queued,
+        };
+        if self.db.transition(id, from, TaskState::Cancelled)? {
+            if task.group.is_some() {
+                for t in self.db.settle_group(id, None, TaskState::Cancelled, None)? {
+                    self.events.task_updated(&t);
+                }
+            }
             let task = self.task(id)?;
             self.events.task_updated(&task);
             return Ok(task);
@@ -695,6 +846,10 @@ impl App {
     /// A new task for the same file with the profile as it is now; attempt
     /// records do not stop a manual retry. A retry of a transcode the
     /// savings prediction skipped transcodes without predicting.
+    ///
+    /// A 小组's failed recommendation starts over in place, with the
+    /// transcodes the failure ended. A transcode of a 小组 is retried with
+    /// its frozen snapshot, which holds the picked quality.
     pub fn retry(&self, id: i64) -> AppResult<Task> {
         let old = self.task(id)?;
         if !old.state.is_final() {
@@ -702,6 +857,9 @@ impl App {
                 "task_active",
                 format!("任务 #{id} 还没有结束"),
             ));
+        }
+        if old.group.is_some() {
+            return self.retry_group(id);
         }
         let path = existing_file(&old.path)?;
         let active = match old.kind {
@@ -714,14 +872,31 @@ impl App {
                 format!("这个文件已有进行中或待确认的任务 #{active}"),
             ));
         }
-        let mut snapshot = match self.snapshot(Some(&old.profile_id)) {
-            Ok(s) => s,
-            // The profile was deleted since: retry with the frozen one.
-            Err(e) if e.code == "not_found" => SettingsSnapshot {
+        let frozen = || -> AppResult<SettingsSnapshot> {
+            Ok(SettingsSnapshot {
                 global: self.db.global_settings()?,
-                ..old.snapshot
+                ..old.snapshot.clone()
+            })
+        };
+        let mut snapshot = match old.group_id {
+            Some(group_id) => {
+                let Some(pick) = self.task(group_id).ok().and_then(|g| g.group?.pick) else {
+                    return Err(AppError::conflict(
+                        "group_undecided",
+                        "这组的推荐没有结论，请在小组上重试",
+                    ));
+                };
+                // One cancelled while it waited still has the base quality.
+                let mut s = frozen()?;
+                group::apply(&pick, &mut s.profile);
+                s
+            }
+            None => match self.snapshot(Some(&old.profile_id)) {
+                Ok(s) => s,
+                // The profile was deleted since: retry with the frozen one.
+                Err(e) if e.code == "not_found" => frozen()?,
+                Err(e) => return Err(e),
             },
-            Err(e) => return Err(e),
         };
         if matches!(old.outcome, Some(Outcome::PredictedNoGain { .. })) {
             snapshot.profile.predict_savings = false;
@@ -736,6 +911,23 @@ impl App {
             snapshot,
             recommend: old.recommend,
         })
+    }
+
+    fn retry_group(&self, id: i64) -> AppResult<Task> {
+        self.require_scorer()?;
+        let Some(revived) = self.db.retry_group(id)? else {
+            return Err(AppError::conflict(
+                "not_failed",
+                format!("任务 #{id} 的推荐没有失败，不能整组重试"),
+            ));
+        };
+        for t in &revived {
+            self.events.task_updated(t);
+        }
+        let task = self.task(id)?;
+        self.events.task_updated(&task);
+        self.scheduler.wake();
+        Ok(task)
     }
 
     /// 人工放行: publishes a pending output; the source goes to the recycle.
@@ -876,6 +1068,52 @@ impl App {
         }
         Ok(ClosingGuard { app: self, id })
     }
+}
+
+/// The 小组 of a folder recommendation as tasks: each recommendation with
+/// the base profile, its transcodes without the savings prediction (the
+/// recommendation judged the savings already).
+fn new_groups(
+    groups: &[GroupPreview],
+    opts: &GroupRecommend,
+    snapshot: &SettingsSnapshot,
+    force: bool,
+) -> Vec<NewGroup> {
+    let mut transcode = snapshot.clone();
+    transcode.profile.predict_savings = false;
+    let task = |kind, path: &Path, snapshot: &SettingsSnapshot| NewTask {
+        kind,
+        source: TaskSource::FolderBatch,
+        batch_id: None,
+        monitor_id: None,
+        path: path.to_owned(),
+        force,
+        snapshot: snapshot.clone(),
+        recommend: None,
+    };
+    groups
+        .iter()
+        .map(|g| NewGroup {
+            recommend: NewTask {
+                recommend: Some(opts.request(&snapshot.profile)),
+                ..task(TaskKind::Recommend, &g.representative, snapshot)
+            },
+            info: GroupInfo {
+                dir: g.dir.clone(),
+                width: g.width,
+                height: g.height,
+                range: g.range.clone(),
+                options: *opts,
+                pick: None,
+            },
+            fingerprint: opts.fingerprint(&snapshot.profile),
+            transcodes: g
+                .files
+                .iter()
+                .map(|f| task(TaskKind::Transcode, f, &transcode))
+                .collect(),
+        })
+        .collect()
 }
 
 /// Deletes a pending task's candidate; one already gone is fine.

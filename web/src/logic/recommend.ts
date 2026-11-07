@@ -12,7 +12,7 @@ import type {
   Scoring,
   Task,
 } from '../api/types'
-import { baseName, formatDuration } from './format'
+import { baseName, formatDuration, formatPct } from './format'
 import { comparedPresets, defaultPreset, isSlowPreset, presetsFastFirst } from './profile'
 
 export type SampleMode = 'auto' | 'files'
@@ -277,13 +277,15 @@ export function candidateViews(rec: Recommendation, preset: string | null): Cand
 
 /** The profile id and name the server would pick for this choice. */
 export function defaultChoice(t: Task, preset: string | null, quality: number): { id: string; name: string } {
-  const file = baseName(t.path).replace(/\.[^.]+$/, '')
+  // A 小组 is named after its directory, not the file that was sampled.
+  const file = t.group ? baseName(t.group.dir) : baseName(t.path).replace(/\.[^.]+$/, '')
   if (preset === null) return { id: `rec-${t.id}-q${quality}`, name: `推荐：${file} 质量 ${quality}` }
   return { id: `rec-${t.id}-${preset}-q${quality}`, name: `推荐：${file} 预设 ${preset} 质量 ${quality}` }
 }
 
 /** One line on where a recommendation stands (task cards and lists). */
 export function recommendSummary(t: Task): string {
+  if (t.group) return groupSummary(t)
   const rec = t.recommendation
   switch (t.state) {
     case 'queued':
@@ -314,5 +316,29 @@ export function recommendSummary(t: Task): string {
       return '已取消'
     default:
       return t.error ?? ''
+  }
+}
+
+/**
+ * One line on a 小组's recommendation (ADR 0015): the candidate picked for
+ * its transcodes, or why there are none (the server's line).
+ */
+function groupSummary(t: Task): string {
+  const pick = t.group?.pick
+  const saved = t.choice ? ` · 已保存为方案 ${t.choice.profile_id}` : ''
+  switch (t.state) {
+    case 'queued':
+      return '等待推荐（推荐一次只运行一个）'
+    case 'running':
+      return '试编码和评分中'
+    case 'cancelled':
+      return '已取消'
+    case 'chosen': {
+      if (!pick) return '已推荐'
+      const what = pick.preset ? `预设 ${pick.preset} 质量 ${pick.quality}` : `质量 ${pick.quality}`
+      return `${what} · 最低样片分 ${formatScore(pick.min_score)} · 样片上节省约 ${formatPct((1 - pick.size_ratio) * 100)}${saved}`
+    }
+    default:
+      return (t.error ?? '') + saved
   }
 }

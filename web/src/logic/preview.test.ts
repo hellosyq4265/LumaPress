@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Attempt, Preview } from '../api/types'
-import { adviseOnPreview, attemptLine, groupSkipped, relativeTo } from './preview'
+import type { Attempt, BatchPreview, Preview } from '../api/types'
+import { adviseOnPreview, attemptLine, groupSkipped, groupTree, relativeTo } from './preview'
 
 const identity = { dev: 1, ino: 2, size: 3, mtime_ns: 4 }
 
@@ -99,5 +99,49 @@ describe('batch helpers', () => {
     expect(relativeTo('/vol1/TV/', '/vol1/TV/e1.mkv')).toBe('e1.mkv')
     expect(relativeTo('/vol1/TV', '/vol1/TVx/e1.mkv')).toBe('/vol1/TVx/e1.mkv')
     expect(relativeTo('C:\\m', 'C:\\m\\a.mkv')).toBe('a.mkv')
+  })
+})
+
+describe('小组 preview', () => {
+  const g = (dir: string, files: string[], over = {}) => ({
+    dir,
+    files,
+    width: 1920,
+    height: 1080,
+    range: 'SDR',
+    representative: files[0],
+    bitrate: 8_000_000,
+    ...over,
+  })
+  const batch: BatchPreview = {
+    dir: '/vol1/TV',
+    profile_id: 'default',
+    files: ['/vol1/TV/S01/e1.mkv', '/vol1/TV/S01/e2.mkv', '/vol1/TV/S01/e3.mkv', '/vol1/TV/S02/e1.mkv'],
+    groups: [
+      g('/vol1/TV/S01', ['/vol1/TV/S01/e1.mkv', '/vol1/TV/S01/e2.mkv']),
+      g('/vol1/TV/S01', ['/vol1/TV/S01/e3.mkv'], { width: 3840, height: 2160, range: 'HDR10' }),
+      g('/vol1/TV/S02', ['/vol1/TV/S02/e1.mkv']),
+    ],
+    skipped: [
+      { path: '/vol1/TV/S01/e4.mkv', code: 'already_processed', message: '' },
+      { path: '/vol1/TV/S03/e1.mkv', code: 'attempted', message: '' },
+      { path: '/vol1/TV/S03/e2.mkv', code: 'attempted', message: '' },
+    ],
+    space: [],
+  }
+
+  it('lists each directory with its 小组 and what it skips, gray without anything to transcode', () => {
+    expect(
+      groupTree(batch).map((d) => ({
+        dir: d.dir,
+        groups: d.groups.map((x) => `${x.width}×${x.height} ${x.range} ${x.files.length}`),
+        skipped: d.skipped.map((s) => `${s.code} ${s.count}`),
+        gray: d.gray,
+      })),
+    ).toEqual([
+      { dir: '/vol1/TV/S01', groups: ['1920×1080 SDR 2', '3840×2160 HDR10 1'], skipped: ['already_processed 1'], gray: false },
+      { dir: '/vol1/TV/S02', groups: ['1920×1080 SDR 1'], skipped: [], gray: false },
+      { dir: '/vol1/TV/S03', groups: [], skipped: ['attempted 2'], gray: true },
+    ])
   })
 })

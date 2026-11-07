@@ -92,7 +92,7 @@ export function mergePolled(tasks: TaskMap, active: Task[], finished: Task[]): v
 }
 
 /** Unfinished states; the reload fetches all of these, however many. */
-export const ACTIVE_STATES: TaskState[] = ['queued', 'running', 'pending', 'awaiting_choice']
+export const ACTIVE_STATES: TaskState[] = ['queued', 'running', 'pending', 'awaiting_choice', 'awaiting_recommend']
 export const FINISHED_STATES: TaskState[] = [
   'published',
   'skipped',
@@ -108,7 +108,7 @@ export const FINISHED_STATES: TaskState[] = [
 export type View = 'active' | 'pending' | 'finished'
 
 export function viewOf(state: TaskState): View {
-  if (state === 'queued' || state === 'running') return 'active'
+  if (state === 'queued' || state === 'running' || state === 'awaiting_recommend') return 'active'
   if (state === 'pending' || state === 'awaiting_choice') return 'pending'
   return 'finished'
 }
@@ -129,6 +129,50 @@ export function tasksIn(tasks: Iterable<Task>, view: View): Task[] {
       return list.sort((a, b) => (a.pending_until ?? 0) - (b.pending_until ?? 0) || a.id - b.id)
     case 'finished':
       return list.sort((a, b) => b.id - a.id)
+  }
+}
+
+/**
+ * One entry of the task list: a 小组's recommendation (ADR 0015) with its
+ * transcodes beneath, or a task on its own (`members` empty).
+ */
+export interface Unit {
+  task: Task
+  members: Task[]
+}
+
+/**
+ * Units of one view in the order of `tasksIn`. A 小组 is listed in the view
+ * of its most active task; a transcode whose recommendation we do not hold
+ * stands alone.
+ */
+export function unitsIn(tasks: Iterable<Task>, view: View): Unit[] {
+  const list = [...tasks]
+  const heads = new Map<number, Unit>(list.filter((t) => t.group).map((t) => [t.id, { task: t, members: [] }]))
+  const units: Unit[] = []
+  for (const t of list) {
+    const head = t.group_id == null ? undefined : heads.get(t.group_id)
+    if (head) head.members.push(t)
+    else units.push(heads.get(t.id) ?? { task: t, members: [] })
+  }
+  const all = (u: Unit) => [u.task, ...u.members]
+  const unitView = (u: Unit): View => {
+    const views = all(u).map((t) => viewOf(t.state))
+    return views.includes('active') ? 'active' : views.includes('pending') ? 'pending' : 'finished'
+  }
+  const shown = units.filter((u) => unitView(u) === view)
+  for (const u of shown) u.members.sort((a, b) => a.id - b.id)
+  switch (view) {
+    case 'active': {
+      const running = (u: Unit) => all(u).some((t) => t.state === 'running')
+      return shown.sort((a, b) => Number(running(b)) - Number(running(a)) || a.task.id - b.task.id)
+    }
+    case 'pending': {
+      const until = (u: Unit) => Math.min(...all(u).map((t) => t.pending_until ?? Infinity))
+      return shown.sort((a, b) => until(a) - until(b) || a.task.id - b.task.id)
+    }
+    case 'finished':
+      return shown.sort((a, b) => b.task.id - a.task.id)
   }
 }
 
@@ -174,8 +218,9 @@ export interface Actions {
 export function actionsFor(t: Task): Actions {
   const finished = viewOf(t.state) === 'finished'
   return {
-    cancel: t.state === 'queued' || t.state === 'running',
-    retry: finished,
+    cancel: t.state === 'queued' || t.state === 'running' || t.state === 'awaiting_recommend',
+    // A 小组 starts over only after its recommendation failed.
+    retry: finished && (!t.group || t.state === 'failed'),
     remove: finished,
     release: t.state === 'pending' && !!t.candidate,
     discard: t.state === 'pending' || t.state === 'awaiting_choice',

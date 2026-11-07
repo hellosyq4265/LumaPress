@@ -2,7 +2,9 @@
 // One recommendation, live from the task store: progress while it runs,
 // the samples and every trial as they are measured, how the compared
 // presets did, then the preset and quality to save as a profile
-// (optionally transcoding the source right away).
+// (optionally transcoding the source right away). A 小组's recommendation
+// (ADR 0015) has no choice to make: it shows the candidate picked for the
+// 小组's transcodes, which can be kept as a profile.
 import { computed, ref, watch } from 'vue'
 import {
   NA,
@@ -26,7 +28,17 @@ import { api } from '../api/client'
 import type { Task } from '../api/types'
 import { errorMessage } from '../logic/errors'
 import { taskEvent } from '../stores/tasks'
-import { ENCODER_LABEL, STATE_LABEL, STATE_TAG, baseName, formatUntil, outcomeSummary, progressView } from '../logic/format'
+import {
+  ENCODER_LABEL,
+  STATE_LABEL,
+  STATE_TAG,
+  STRATEGY_LABEL,
+  baseName,
+  formatUntil,
+  groupLabel,
+  outcomeSummary,
+  progressView,
+} from '../logic/format'
 import {
   SCORING_LABEL,
   candidateViews,
@@ -45,6 +57,8 @@ const message = useMessage()
 const dialog = useDialog()
 
 const t = computed(() => props.task)
+const group = computed(() => t.value.group ?? null)
+const title = computed(() => (group.value ? `${baseName(group.value.dir)} · ${groupLabel(group.value)}` : baseName(t.value.path)))
 const rec = computed(() => t.value.recommendation ?? null)
 const progress = computed(() => progressView(t.value.progress, rec.value))
 const rows = computed(() => (rec.value ? trialRows(rec.value) : []))
@@ -61,6 +75,7 @@ const setup = computed(() => {
   else if (names.length === 1) parts.push(`预设 ${names[0]}`)
   parts.push(`输出 ${r.width}×${r.height}`, `质量 ${r.range[0]}–${r.range[1]} 内搜索`, `模型 ${r.model}`)
   if (r.scoring && r.scoring !== 'direct') parts.push(`评分：${SCORING_LABEL[r.scoring]}`)
+  if (group.value) parts.push(`候选策略：${STRATEGY_LABEL[group.value.options.strategy ?? 'cheapest']}`)
   return parts.join(' · ')
 })
 
@@ -80,6 +95,19 @@ watch(
   (suggested) => {
     const ok = presets.value.some((p) => p.preset === preset.value && p.quality !== null)
     if (suggested !== undefined && !ok) preset.value = suggested
+  },
+  { immediate: true },
+)
+// A 小组's pick is what a profile saved from it keeps.
+const savable = computed(
+  () => !!group.value?.pick && !t.value.choice && (t.value.state === 'chosen' || t.value.state === 'insufficient_savings'),
+)
+watch(
+  () => group.value?.pick,
+  (pick) => {
+    if (!pick) return
+    preset.value = pick.preset ?? null
+    quality.value = pick.quality
   },
   { immediate: true },
 )
@@ -115,7 +143,8 @@ async function save() {
       quality: quality.value,
       profile_id: profileId.value.trim() || null,
       name: name.value.trim() || null,
-      transcode: transcode.value,
+      // A 小组's transcodes are already its tasks.
+      transcode: !group.value && transcode.value,
     })
     // Applied at once; the SSE events may lag behind a proxy.
     taskEvent({ event: 'task_updated', task: r.task })
@@ -157,11 +186,12 @@ function giveUp() {
 <template>
   <div class="result">
     <div class="head">
-      <span class="name" :title="t.path">{{ baseName(t.path) }}</span>
+      <span class="name" :title="t.path">{{ title }}</span>
       <NTag :type="STATE_TAG[t.state]" :bordered="false">{{ STATE_LABEL[t.state] }}</NTag>
       <TaskActions :task="t" :only="['cancel', 'retry', 'remove']" />
     </div>
-    <div class="dim path">{{ t.path }}</div>
+    <div class="dim path">{{ group ? group.dir : t.path }}</div>
+    <div v-if="group" class="dim">代表 {{ baseName(t.path) }}（这组码率最高的文件）</div>
     <div class="dim">{{ setup }}<template v-if="rec"> · 目标 VMAF {{ rec.target_vmaf }}</template></div>
 
     <template v-if="t.state === 'running'">
@@ -177,8 +207,9 @@ function giveUp() {
       <div class="stage">{{ progress.text }}</div>
     </template>
     <NAlert v-else-if="t.state === 'queued'" type="info" :title="outcomeSummary(t)" class="block" />
+    <NAlert v-else-if="group && t.state === 'chosen'" type="success" :title="outcomeSummary(t)" class="block" />
     <NAlert
-      v-else-if="t.state === 'failed' || t.state === 'skipped' || t.state === 'cancelled'"
+      v-else-if="t.state === 'failed' || t.state === 'skipped' || t.state === 'cancelled' || t.state === 'insufficient_savings'"
       :type="t.state === 'failed' ? 'error' : 'warning'"
       :title="outcomeSummary(t)"
       class="block"
@@ -306,6 +337,22 @@ function giveUp() {
           >后面的预设从前一个预设找到的质量值附近开始搜索。</template
         >
       </div>
+    </template>
+
+    <template v-if="savable">
+      <NDivider title-placement="left">保存为配置方案</NDivider>
+      <NForm label-placement="left" label-width="auto" :show-feedback="false" class="choose">
+        <NFormItem label="方案名称">
+          <NInput v-model:value="name" @update:value="edited = true" />
+        </NFormItem>
+        <NFormItem label="方案 id">
+          <NInput v-model:value="profileId" placeholder="字母、数字、- 和 _" @update:value="edited = true" />
+        </NFormItem>
+      </NForm>
+      <NSpace :size="10" class="block">
+        <NButton type="primary" :loading="saving" @click="save">保存为配置方案</NButton>
+      </NSpace>
+      <div class="hint">基础方案的设置加上这组推荐的<template v-if="preset !== null">预设和</template>质量，供以后转码同类片源。这组的转码不受影响。</div>
     </template>
 
     <template v-if="t.state === 'awaiting_choice' && candidates.length">

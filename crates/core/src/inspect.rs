@@ -103,13 +103,25 @@ pub fn inspect(
     // Repackaging into another container legitimately rewrites some codec
     // headers, so hashes are only comparable within one container.
     if t.copied_stream_hash && !plan.container_changed {
-        let hash = |path: &Path| stream_hashes(snapshot, path, src, v, cancel);
-        match (hash(source), hash(candidate)) {
+        // Copied streams in source order; a cover attached again sits at
+        // another index in the candidate.
+        let indices: Vec<u32> = src
+            .streams
+            .iter()
+            .filter(|s| {
+                s.index != v && !matches!(s.kind, StreamKind::Attachment | StreamKind::Data)
+            })
+            .map(|s| s.index)
+            .collect();
+        let moved: Vec<u32> = indices.iter().map(|&i| plan.output_index(src, i)).collect();
+        let hash = |path: &Path, indices: &[u32]| stream_hashes(snapshot, path, indices, cancel);
+        match (hash(source, &indices), hash(candidate, &moved)) {
             (Ok(a), Ok(b)) if a.len() == b.len() => {
                 i.stream_hashes = Some(
-                    a.into_iter()
-                        .zip(b)
-                        .map(|((index, source), (_, candidate))| StreamHash {
+                    indices
+                        .iter()
+                        .zip(a.into_iter().zip(b))
+                        .map(|(&index, (source, candidate))| StreamHash {
                             index,
                             source,
                             candidate,
@@ -433,29 +445,20 @@ fn parse_ssim_all(line: &str) -> Option<f64> {
     rest.split_whitespace().next()?.parse().ok()
 }
 
-/// SHA-256 of each copied stream (everything but the encoded video,
-/// attachments and data streams), as (stream index, hash) in stream order.
+/// SHA-256 of streams `indices` of `path` (the copied ones: everything but
+/// the encoded video, attachments and data streams), in that order.
 fn stream_hashes(
     snapshot: &SettingsSnapshot,
     path: &Path,
-    src: &MediaInfo,
-    video: u32,
+    indices: &[u32],
     cancel: Option<&CancelToken>,
-) -> Result<Vec<(u32, String)>, ToolError> {
-    let indices: Vec<u32> = src
-        .streams
-        .iter()
-        .filter(|s| {
-            s.index != video && !matches!(s.kind, StreamKind::Attachment | StreamKind::Data)
-        })
-        .map(|s| s.index)
-        .collect();
+) -> Result<Vec<String>, ToolError> {
     if indices.is_empty() {
         return Ok(vec![]);
     }
     let mut cmd = ffmpeg(snapshot);
     cmd.arg("-i").arg(ffmpeg_input(path));
-    for i in &indices {
+    for i in indices {
         cmd.args(["-map", &format!("0:{i}")]);
     }
     cmd.args(["-c", "copy", "-f", "streamhash", "-hash", "sha256", "-"]);
@@ -466,7 +469,7 @@ fn stream_hashes(
             hashes.push(hash.to_owned());
         }
     })?;
-    Ok(indices.into_iter().zip(hashes).collect())
+    Ok(hashes)
 }
 
 #[cfg(test)]

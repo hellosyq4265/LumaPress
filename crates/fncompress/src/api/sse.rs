@@ -48,12 +48,11 @@ async fn events(State(state): State<ApiState>) -> impl IntoResponse {
     let stop = async move {
         let _ = shutdown.wait_for(|stopping| *stopping).await;
     };
-    let sse = Sse::new(ready.chain(events).take_until(stop))
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(5))
-                .event(SseEvent::default().event("ping").data("{}")),
-        );
+    let sse = Sse::new(ready.chain(events).take_until(stop)).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(5))
+            .event(SseEvent::default().event("ping").data("{}")),
+    );
     (
         [(
             HeaderName::from_static("x-accel-buffering"),

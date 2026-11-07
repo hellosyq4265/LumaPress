@@ -162,22 +162,25 @@ pub fn transcode_file(
     }
 
     let path = command::candidate_path(source, plan.container);
-    // Intermediate files of a Dolby Vision or HDR10+ route; the RPU file
-    // lives until verification has compared the candidate's with it.
+    // Intermediate files: covers to attach again, and those of a Dolby
+    // Vision or HDR10+ route; the RPU file lives until verification has
+    // compared the candidate's with it.
     let mut work = WorkFiles::default();
+    let covers = command::extract_covers(&info, &plan, snapshot, source, &mut work, job.cancel)?;
     let injected = if plan.dynamic_range.injects() {
         encode_with_metadata(
             &info,
             &plan,
             snapshot,
             source,
+            &covers,
             &path,
             &mut work,
             job.cancel,
             |p| on_progress(JobProgress::Encoding(p)),
         )?
     } else {
-        let cmd = command::build(&info, &plan, snapshot, source, &path);
+        let cmd = command::build(&info, &plan, snapshot, source, &covers, &path);
         tracing::info!(source = %source.display(), command = %cmd.display(), "encoding");
         command::run(
             &cmd,
@@ -361,6 +364,7 @@ fn encode_with_metadata(
     plan: &RoutePlan,
     snapshot: &SettingsSnapshot,
     source: &Path,
+    covers: &[PathBuf],
     candidate: &Path,
     work: &mut WorkFiles,
     cancel: Option<&CancelToken>,
@@ -403,7 +407,15 @@ fn encode_with_metadata(
         }
     })?;
     let _ = std::fs::remove_file(&video);
-    let cmd = command::build_injected_mux(info, plan, snapshot, source, &with_metadata, candidate);
+    let cmd = command::build_injected_mux(
+        info,
+        plan,
+        snapshot,
+        source,
+        &with_metadata,
+        covers,
+        candidate,
+    );
     tracing::info!(command = %cmd.display(), "muxing");
     command::run(&cmd, timeout, cancel, |_| {})?;
     let _ = std::fs::remove_file(&with_metadata);

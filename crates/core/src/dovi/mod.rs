@@ -169,7 +169,8 @@ fn parse_summary(text: &str) -> Option<RpuSummary> {
     })
 }
 
-/// Intermediate files of a Dolby Vision route, removed when dropped.
+/// Intermediate files (Dolby Vision and HDR10+ routes, extracted covers),
+/// removed when dropped.
 #[derive(Debug, Default)]
 pub struct WorkFiles(Vec<PathBuf>);
 

@@ -160,7 +160,7 @@ pub fn estimate(
         ));
         let cmd = command::build_trial(info, plan, snapshot, &file, 0, &out);
         tracing::debug!(command = %cmd.display(), "savings prediction trial");
-        let secs = frames as f64 / frame_rate(info, video).unwrap_or(24.0);
+        let secs = frames as f64 / command::video_frame_rate(info, video).unwrap_or(24.0);
         command::run(
             &cmd,
             command::encode_timeout(snapshot, Some(secs)),
@@ -209,18 +209,6 @@ pub fn sample_points(duration: f64, count: u32, secs: f64) -> Vec<f64> {
             (centre - secs / 2.0).max(0.0)
         })
         .collect()
-}
-
-fn frame_rate(info: &MediaInfo, video: u32) -> Option<f64> {
-    let rate = info
-        .stream(video)?
-        .video
-        .as_ref()?
-        .avg_frame_rate
-        .as_deref()?;
-    let (n, d) = rate.split_once('/').unwrap_or((rate, "1"));
-    let (n, d) = (n.parse::<f64>().ok()?, d.parse::<f64>().ok()?);
-    (n > 0.0 && d > 0.0).then(|| n / d)
 }
 
 /// Cuts about `len` seconds of the video from `at` (relative to the

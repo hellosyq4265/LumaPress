@@ -872,3 +872,82 @@ title=End
         c.report.findings
     );
 }
+
+/// A Matroska cover is an attachment FFmpeg probes as an `attached_pic`
+/// video stream; copied, the muxer writes it as an ordinary video track. It
+/// is attached again instead, after the other attachments.
+#[test]
+fn matroska_cover_stays_an_attachment() {
+    let tools = require_tools!();
+    let dir = tempfile::tempdir().unwrap();
+    let plain = source(&tools, dir.path(), "plain.mkv");
+    let cover = dir.path().join("cover.png");
+    common::ffmpeg(
+        &tools,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=64x96:d=1",
+            "-frames:v",
+            "1",
+            cover.to_str().unwrap(),
+        ],
+    );
+    let font = common::write(dir.path(), "f.ttf", "not really a font");
+    let src = dir.path().join("c.mkv");
+    common::ffmpeg(
+        &tools,
+        &[
+            "-i",
+            plain.to_str().unwrap(),
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-attach",
+            cover.to_str().unwrap(),
+            "-metadata:s:4",
+            "mimetype=image/png",
+            "-metadata:s:4",
+            "filename=封面.png",
+            "-attach",
+            &font,
+            "-metadata:s:5",
+            "mimetype=font/ttf",
+            "-metadata:s:5",
+            "filename=f.ttf",
+            src.to_str().unwrap(),
+        ],
+    );
+    let prober = Prober::new(&tools.ffprobe);
+    let info = prober.probe(&src, ProbeDepth::Quick, None).unwrap();
+    assert!(info.streams[4].is_cover_art(), "{:?}", info.streams[4]);
+
+    let mut s = snapshot(&tools, ContainerChoice::Keep);
+    s.global.verify.copied_stream_hash = true;
+    let c = verified(run(&tools, &s, &src));
+    assert_eq!(c.plan.cover_attachments, [4]);
+    assert_eq!(c.report.verdict, Verdict::Passed, "{:?}", c.report.findings);
+    let hashes = c.report.inspection.stream_hashes.as_ref().unwrap();
+    assert!(hashes.iter().any(|h| h.index == 4), "{hashes:?}");
+    assert!(hashes.iter().all(|h| h.source == h.candidate));
+
+    let out = prober.probe(&c.path, ProbeDepth::Quick, None).unwrap();
+    let cover = &out.streams[5];
+    assert!(cover.is_cover_art(), "{cover:?}");
+    assert_eq!(
+        cover.tags.get("filename").map(String::as_str),
+        Some("封面.png")
+    );
+    assert_eq!(
+        out.streams[4].tags.get("filename").map(String::as_str),
+        Some("f.ttf")
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".cover.png"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}

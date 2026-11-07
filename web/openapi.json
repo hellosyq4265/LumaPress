@@ -2,12 +2,12 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fncompress",
-    "description": "飞牛 NAS 视频压缩服务。错误统一为 `{ error: { code, message, details } }`；进度通过 SSE `/api/events` 推送。",
+    "description": "飞牛 NAS 视频压缩服务。错误统一为 `{ error: { code, message, details } }`；进度通过 SSE `/api/events` 或 WebSocket `/api/ws` 推送。",
     "license": {
       "name": "LicenseRef-PolyForm-Noncommercial-1.0.0",
       "identifier": "LicenseRef-PolyForm-Noncommercial-1.0.0"
     },
-    "version": "0.1.2"
+    "version": "0.1.3"
   },
   "paths": {
     "/api/attempts": {
@@ -762,6 +762,16 @@
             }
           },
           {
+            "name": "group_id",
+            "in": "query",
+            "description": "Transcodes of this 小组 (the id of its recommendation).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
             "name": "before",
             "in": "query",
             "description": "Only tasks with a smaller id (paging, newest first).",
@@ -1328,6 +1338,21 @@
           }
         }
       }
+    },
+    "/api/ws": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "The events of `/api/events` over a WebSocket: each text message is one\nevent's JSON, named by its `event` field, plus `{\"event\":\"ready\"}` first,\n`{\"event\":\"lagged\",\"missed\":n}` and `{\"event\":\"ping\"}` (every 5 s while\nnothing else is sent). The client sends nothing.",
+        "description": "A reverse proxy that holds an HTTP response back until it ends (seen: the\nrouter in front of a domain name, ADR 0012) cannot do that to a WebSocket,\nso this is the stream the front end tries first.",
+        "operationId": "ws",
+        "responses": {
+          "101": {
+            "description": "WebSocket 事件流"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1455,6 +1480,16 @@
             },
             "description": "Files that would be queued, sorted."
           },
+          "groups": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/GroupPreview"
+            },
+            "description": "With `group_recommend`: the 小组 of `files`, which they make up."
+          },
           "profile_id": {
             "type": "string"
           },
@@ -1496,6 +1531,17 @@
           },
           "force": {
             "type": "boolean"
+          },
+          "group_recommend": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GroupRecommend",
+                "description": "按子文件夹分别推荐 (ADR 0015): each 小组 is recommended first and\nits transcodes take the picked quality. `profile_id` must name the\nbase profile then."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "include_attempted": {
             "type": "boolean",
@@ -1560,6 +1606,15 @@
             "description": "Where publication puts it."
           }
         }
+      },
+      "CandidateStrategy": {
+        "type": "string",
+        "description": "候选策略: which candidate of a 小组's recommendation is used.",
+        "enum": [
+          "cheapest",
+          "balanced",
+          "safest"
+        ]
       },
       "CheckCount": {
         "type": "object",
@@ -1694,6 +1749,17 @@
           "force": {
             "type": "boolean",
             "description": "Process files that already carry the processed marker."
+          },
+          "group_recommend": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GroupRecommend",
+                "description": "Folder batch: 按子文件夹分别推荐 (ADR 0015). Each 小组 is\nrecommended with `profile_id` as the base profile, which must be given;\nits transcodes wait for it (`awaiting_recommend`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "include_attempted": {
             "type": "boolean",
@@ -2383,6 +2449,115 @@
               "ssim_hard": 0.8,
               "ssim_soft": 0.9
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "GroupInfo": {
+        "type": "object",
+        "description": "The recommendation of a 小组: which files it stands for and what it\ndecided.",
+        "required": [
+          "dir",
+          "width",
+          "height",
+          "range",
+          "options"
+        ],
+        "properties": {
+          "dir": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "options": {
+            "$ref": "#/components/schemas/GroupRecommend"
+          },
+          "pick": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecommendCandidate",
+                "description": "The candidate the strategy picked, once the recommendation ended\nwith one: used for the transcodes, or found to save too little."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "range": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "GroupPreview": {
+        "type": "object",
+        "description": "One 小组 of a folder, as the preview shows it and submission queues it.",
+        "required": [
+          "dir",
+          "width",
+          "height",
+          "range",
+          "representative",
+          "files"
+        ],
+        "properties": {
+          "bitrate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "dir": {
+            "type": "string",
+            "description": "The directory that holds the files directly."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every file of the 小组, the representative included, sorted."
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "range": {
+            "type": "string",
+            "description": "动态范围路线, e.g. `SDR`, `HDR10`, `杜比视界 P8.1`."
+          },
+          "representative": {
+            "type": "string",
+            "description": "The file the recommendation samples: the highest average bitrate."
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "GroupRecommend": {
+        "type": "object",
+        "description": "What a folder recommendation asks for besides the base profile.",
+        "properties": {
+          "strategy": {
+            "$ref": "#/components/schemas/CandidateStrategy"
+          },
+          "target_vmaf": {
+            "type": "number",
+            "format": "double",
+            "description": "Every sample's mean VMAF must reach this (default 95)."
           }
         },
         "additionalProperties": false
@@ -3647,6 +3822,15 @@
             "type": "boolean",
             "description": "The container changes (MKV <-> MP4, or TS etc. into either)."
           },
+          "cover_attachments": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Cover images Matroska keeps as attachments: left out of the mapping,\nextracted and attached again after every other stream."
+          },
           "dynamic_range": {
             "$ref": "#/components/schemas/RangeRoute",
             "description": "Plans stored before M5 are SDR."
@@ -4445,6 +4629,25 @@
             "type": "boolean",
             "description": "Process a file that already carries the processed marker."
           },
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GroupInfo",
+                "description": "Recommendation of a 小组: what it is and what it decided."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "group_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Transcode of a 小组: its recommendation (ADR 0015)."
+          },
           "id": {
             "type": "integer",
             "format": "int64"
@@ -4659,7 +4862,8 @@
           "failed",
           "cancelled",
           "awaiting_choice",
-          "chosen"
+          "chosen",
+          "awaiting_recommend"
         ]
       },
       "Trial": {

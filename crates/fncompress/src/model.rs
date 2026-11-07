@@ -14,6 +14,8 @@ use fncompress_core::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::group::GroupInfo;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
@@ -53,12 +55,16 @@ pub enum TaskState {
     Cancelled,
     /// 待选择: a recommendation has candidates and waits for the user.
     AwaitingChoice,
-    /// A recommended candidate was saved as a profile.
+    /// A recommended candidate was saved as a profile; for a 小组's
+    /// recommendation, its candidate was picked for the transcodes.
     Chosen,
+    /// 等待推荐: a transcode of a 小组 whose recommendation has not decided
+    /// yet (ADR 0015). It is not dispatched until then.
+    AwaitingRecommend,
 }
 
 impl TaskState {
-    pub const ALL: [TaskState; 13] = [
+    pub const ALL: [TaskState; 14] = [
         TaskState::Queued,
         TaskState::Running,
         TaskState::Published,
@@ -72,13 +78,18 @@ impl TaskState {
         TaskState::Cancelled,
         TaskState::AwaitingChoice,
         TaskState::Chosen,
+        TaskState::AwaitingRecommend,
     ];
 
     /// Nothing more happens to the task on its own.
     pub fn is_final(self) -> bool {
         !matches!(
             self,
-            TaskState::Queued | TaskState::Running | TaskState::Pending | TaskState::AwaitingChoice
+            TaskState::Queued
+                | TaskState::Running
+                | TaskState::Pending
+                | TaskState::AwaitingChoice
+                | TaskState::AwaitingRecommend
         )
     }
 }
@@ -128,6 +139,10 @@ pub struct Task {
     pub recommendation: Option<Recommendation>,
     /// 样片推荐: the candidate saved as a profile.
     pub choice: Option<RecommendChoice>,
+    /// Transcode of a 小组: its recommendation (ADR 0015).
+    pub group_id: Option<i64>,
+    /// Recommendation of a 小组: what it is and what it decided.
+    pub group: Option<GroupInfo>,
     pub error: Option<String>,
     pub created_at: i64,
     pub started_at: Option<i64>,
@@ -179,6 +194,17 @@ pub struct NewTask {
     pub snapshot: SettingsSnapshot,
     /// 样片推荐 only.
     pub recommend: Option<RecommendRequest>,
+}
+
+/// A 小组 to queue: its recommendation and its transcodes, which wait for it.
+#[derive(Debug, Clone)]
+pub struct NewGroup {
+    pub recommend: NewTask,
+    pub info: GroupInfo,
+    /// 设置指纹 of the 小组 (see `GroupRecommend::fingerprint`), for every
+    /// task of it.
+    pub fingerprint: String,
+    pub transcodes: Vec<NewTask>,
 }
 
 impl NewTask {

@@ -411,7 +411,8 @@ fn transcode(
                 "command": cmd.display(),
             }));
         }
-        let cmd = command::build(&info, &plan, snapshot, file, &candidate);
+        let covers = command::cover_paths(&info, &plan, file);
+        let cmd = command::build(&info, &plan, snapshot, file, &covers, &candidate);
         return print_json(&json!({
             "outcome": "planned",
             "fingerprint": snapshot.profile.fingerprint(),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ServerEvent } from '../api/types'
+import type { ServerEvent, Task } from '../api/types'
 import { candidate, task } from '../test/fixtures'
 import {
   TaskSync,
@@ -10,6 +10,8 @@ import {
   mergePolled,
   oldestFinishedId,
   tasksIn,
+  unitsIn,
+  viewOf,
   type TaskMap,
 } from './tasks'
 
@@ -158,6 +160,44 @@ describe('selectors', () => {
       retry: false,
     })
     expect(actionsFor(task(1, { ...rec, state: 'chosen' }))).toMatchObject({ choose: false, retry: true, remove: true })
+  })
+})
+
+describe('小组', () => {
+  const group = { dir: '/vol1/TV/S01', width: 1920, height: 1080, range: 'SDR', options: {} }
+  const head = (id: number, state: Task['state']) =>
+    task(id, { type: 'recommend', source: 'folder_batch', state, group })
+  const all = [
+    head(10, 'chosen'),
+    task(11, { state: 'published', group_id: 10 }),
+    task(12, { state: 'running', group_id: 10 }),
+    head(20, 'failed'),
+    task(21, { state: 'failed', group_id: 20 }),
+    task(30, { state: 'queued' }),
+    task(40, { state: 'queued', group_id: 99 }),
+  ]
+
+  it('lists a recommendation with its transcodes, in the view of its most active one', () => {
+    const active = unitsIn(all, 'active')
+    expect(active.map((u) => [u.task.id, u.members.map((t) => t.id)])).toEqual([
+      [10, [11, 12]],
+      [30, []],
+      [40, []],
+    ])
+    expect(unitsIn(all, 'finished').map((u) => [u.task.id, u.members.map((t) => t.id)])).toEqual([[20, [21]]])
+  })
+
+  it('waits for the recommendation as an active task that can be cancelled', () => {
+    const waiting = task(1, { state: 'awaiting_recommend', group_id: 9 })
+    expect(viewOf('awaiting_recommend')).toBe('active')
+    expect(actionsFor(waiting)).toMatchObject({ cancel: true, retry: false, remove: false })
+  })
+
+  it('retries a 小组 only when its recommendation failed', () => {
+    expect(actionsFor(head(1, 'failed')).retry).toBe(true)
+    expect(actionsFor(head(1, 'chosen')).retry).toBe(false)
+    expect(actionsFor(head(1, 'insufficient_savings')).retry).toBe(false)
+    expect(actionsFor(head(1, 'chosen')).remove).toBe(true)
   })
 })
 

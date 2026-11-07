@@ -14,6 +14,7 @@ use crate::{
     },
     db::TaskFilter,
     error::{AppError, AppResult},
+    group::GroupRecommend,
     model::{Task, TaskKind, TaskSource, TaskState},
     scan::SkippedFile,
 };
@@ -41,6 +42,8 @@ struct ListQuery {
     state: Option<String>,
     source: Option<TaskSource>,
     batch_id: Option<i64>,
+    /// Transcodes of this 小组 (the id of its recommendation).
+    group_id: Option<i64>,
     /// Only tasks with a smaller id (paging, newest first).
     before: Option<i64>,
     /// Default 100, at most 500.
@@ -86,6 +89,7 @@ async fn list_tasks(
             .unwrap_or_default(),
         source: q.source,
         batch_id: q.batch_id,
+        group_id: q.group_id,
         before: q.before,
         limit: Some(q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)),
     };
@@ -128,6 +132,10 @@ struct CreateTask {
     files: Option<Vec<PathBuf>>,
     /// Folder batch: sent back in `scan_progress` events.
     scan_id: Option<String>,
+    /// Folder batch: 按子文件夹分别推荐 (ADR 0015). Each 小组 is
+    /// recommended with `profile_id` as the base profile, which must be given;
+    /// its transcodes wait for it (`awaiting_recommend`).
+    group_recommend: Option<GroupRecommend>,
     /// 样片推荐: target and samples (defaults: VMAF 95, 4 auto samples of 10 s
     /// picked by bitrate).
     recommend: Option<RecommendRequest>,
@@ -216,6 +224,7 @@ async fn create_task(
                 include_attempted: req.include_attempted,
                 files: req.files,
                 scan_id: req.scan_id,
+                group_recommend: req.group_recommend,
             };
             let b = blocking(&state, move |app| app.submit_batch(&r)).await?;
             Created {

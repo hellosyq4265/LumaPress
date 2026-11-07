@@ -1,4 +1,4 @@
-// Starts the one SSE connection and fans events out: tasks go to the task
+// Starts the one event stream and fans events out: tasks go to the task
 // store, configuration and monitor events to whoever listens, and which
 // queued transcodes wait for free space to `space`.
 import { onUnmounted, ref, shallowRef } from 'vue'

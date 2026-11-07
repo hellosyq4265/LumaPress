@@ -25,7 +25,9 @@ use fncompress_core::{
     predict::PredictProgress,
     probe::{ProbeDepth, Prober},
     publish::Savings,
-    recommend::{self, RecommendError, RecommendJob, RecommendOutcome, RecommendProgress},
+    recommend::{
+        self, RecommendCandidate, RecommendError, RecommendJob, RecommendOutcome, RecommendProgress,
+    },
     recycle,
     route::SkipCode,
     tool::CancelToken,
@@ -36,6 +38,7 @@ use tokio::sync::Notify;
 use crate::{
     db::{now, Db, NewAttempt, SqliteProbeCache},
     events::{Event, Events},
+    group,
     model::{AttemptKind, PendingReason, Task, TaskKind, TaskProgress, TaskState},
     space::{self, Gate, SpaceStatus},
 };
@@ -55,7 +58,9 @@ pub struct Waiting {
 
 /// Picks the queued tasks to start, oldest first, given the free slots per
 /// quota. A full quota does not hold back tasks of the other one; only one
-/// recommendation runs at a time. `room` is asked about every task in
+/// recommendation runs at a time, and a waiting one goes before every
+/// transcode, so a folder recommendation's 小组 reach their verdicts early
+/// (ADR 0015). `room` is asked about every task in
 /// order, with whether a slot is free for it (then it is about to start):
 /// a task without room waits and leaves its slot to the next one.
 pub fn pick(
@@ -66,7 +71,8 @@ pub fn pick(
     mut room: impl FnMut(&Waiting, bool) -> bool,
 ) -> Vec<i64> {
     let mut picked = Vec::new();
-    for t in queued {
+    let recommendations = queued.iter().filter(|t| t.recommend);
+    for t in recommendations.chain(queued.iter().filter(|t| !t.recommend)) {
         if t.recommend && recommend_running {
             continue;
         }
@@ -658,6 +664,9 @@ impl Inner {
         cancel: &CancelToken,
         result: Result<RecommendOutcome, TaskError>,
     ) -> crate::db::Result<()> {
+        if task.group.is_some() {
+            return self.settle_group(task, cancel, result);
+        }
         let db = &self.db;
         let id = task.id;
         match result {
@@ -690,6 +699,113 @@ impl Inner {
                 db.await_choice(id, &recommendation, until)
             }
         }
+    }
+}
+
+impl Inner {
+    /// A 小组's recommendation decides for its waiting transcodes (ADR
+    /// 0015): they take the picked candidate's preset and quality and are
+    /// queued, or end as 预判收益不足 (recorded, so the same settings skip
+    /// them), or end with the failure (not recorded: a retry may do better).
+    fn settle_group(
+        &self,
+        task: &Task,
+        cancel: &CancelToken,
+        result: Result<RecommendOutcome, TaskError>,
+    ) -> crate::db::Result<()> {
+        let db = &self.db;
+        let id = task.id;
+        let mut info = task.group.clone().expect("a 小组's recommendation");
+        let failure = match result {
+            Err(_) if cancel.is_cancelled() && self.stopping.load(Ordering::SeqCst) => {
+                // Back to the queue; the transcodes keep waiting.
+                db.set_recommendation(id, None)?;
+                db.transition(id, TaskState::Running, TaskState::Queued)?;
+                return Ok(());
+            }
+            Err(_) if cancel.is_cancelled() => {
+                db.finish_task(id, TaskState::Cancelled, None, None)?;
+                self.settle_transcodes(id, None, TaskState::Cancelled, None)?;
+                return Ok(());
+            }
+            Err(e) => e.to_string(),
+            Ok(RecommendOutcome::Skipped { reason }) => reason.message,
+            Ok(RecommendOutcome::Finished { recommendation }) => {
+                db.set_recommendation(id, Some(&recommendation))?;
+                let min = task.snapshot.global.min_savings_pct;
+                match group::judge(&recommendation.candidates, info.options.strategy, min) {
+                    group::Verdict::Transcode(c) => {
+                        info.pick = Some(c.clone());
+                        db.set_group(id, &info)?;
+                        db.finish_task(id, TaskState::Chosen, None, None)?;
+                        self.settle_transcodes(id, Some(&c), TaskState::Queued, None)?;
+                        return Ok(());
+                    }
+                    group::Verdict::NoGain {
+                        candidate,
+                        saved_pct,
+                    } => {
+                        let message = format!(
+                            "预判收益不足：这组推荐的候选（{}）在样片上只节省 {saved_pct:.1}%（需要 {min}%）",
+                            describe(&candidate)
+                        );
+                        info.pick = Some(candidate.clone());
+                        db.set_group(id, &info)?;
+                        db.finish_task(id, TaskState::InsufficientSavings, None, Some(&message))?;
+                        let ended = self.settle_transcodes(
+                            id,
+                            Some(&candidate),
+                            TaskState::InsufficientSavings,
+                            Some(&message),
+                        )?;
+                        for t in ended {
+                            let Ok(identity) = FileIdentity::of(&t.path) else {
+                                continue;
+                            };
+                            db.record_attempt(&NewAttempt {
+                                identity,
+                                fingerprint: &t.fingerprint,
+                                path: &t.path,
+                                kind: AttemptKind::PredictedNoGain,
+                                code: None,
+                                message: &message,
+                                task_id: Some(t.id),
+                            })?;
+                        }
+                        return Ok(());
+                    }
+                    group::Verdict::NoCandidate => no_candidate_message(&recommendation),
+                }
+            }
+        };
+        let error = format!("推荐失败：{failure}");
+        tracing::warn!(id, "{error}");
+        db.finish_task(id, TaskState::Failed, None, Some(&error))?;
+        self.settle_transcodes(id, None, TaskState::Failed, Some(&error))?;
+        Ok(())
+    }
+
+    /// `Db::settle_group`, announcing every changed transcode.
+    fn settle_transcodes(
+        &self,
+        group_id: i64,
+        fill: Option<&RecommendCandidate>,
+        to: TaskState,
+        error: Option<&str>,
+    ) -> crate::db::Result<Vec<Task>> {
+        let changed = self.db.settle_group(group_id, fill, to, error)?;
+        for t in &changed {
+            self.events.task_updated(t);
+        }
+        Ok(changed)
+    }
+}
+
+/// A candidate in a message: "预设 slow 质量 24", or "质量 24".
+fn describe(c: &RecommendCandidate) -> String {
+    match &c.preset {
+        Some(p) => format!("预设 {p} 质量 {}", c.quality),
+        None => format!("质量 {}", c.quality),
     }
 }
 
@@ -765,6 +881,23 @@ mod tests {
         assert_eq!(pick(&q, 0, 3, false, all), [1, 3]);
         assert_eq!(pick(&q, 0, 3, true, all), [3]);
         assert_eq!(pick(&q, 0, 1, false, all), [1]);
+    }
+
+    #[test]
+    fn recommendations_go_before_older_transcodes() {
+        use Quota::{Cpu, Gpu};
+        let q = waiting(&[
+            (1, Cpu, false),
+            (2, Gpu, false),
+            (3, Cpu, true),
+            (4, Cpu, true),
+        ]);
+        let all = |_: &Waiting, _| true;
+        // The CPU slot goes to the recommendation, still one at a time.
+        assert_eq!(pick(&q, 1, 1, false, all), [3, 2]);
+        assert_eq!(pick(&q, 1, 2, false, all), [3, 1, 2]);
+        // While one runs, the transcodes take the slots in queue order.
+        assert_eq!(pick(&q, 1, 1, true, all), [1, 2]);
     }
 
     #[test]

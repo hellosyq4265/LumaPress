@@ -1,5 +1,14 @@
 // Labels and number formatting shared by the pages.
-import type { Encoder, Recommendation, Severity, Task, TaskProgress, TaskSource, TaskState } from '../api/types'
+import type {
+  CandidateStrategy,
+  Encoder,
+  Recommendation,
+  Severity,
+  Task,
+  TaskProgress,
+  TaskSource,
+  TaskState,
+} from '../api/types'
 import { recommendSummary, stageText } from './recommend'
 
 export const STATE_LABEL: Record<TaskState, string> = {
@@ -16,6 +25,7 @@ export const STATE_LABEL: Record<TaskState, string> = {
   cancelled: '已取消',
   awaiting_choice: '待选择',
   chosen: '已选择',
+  awaiting_recommend: '等待推荐',
 }
 
 export type TagType = 'default' | 'info' | 'success' | 'warning' | 'error'
@@ -34,12 +44,35 @@ export const STATE_TAG: Record<TaskState, TagType> = {
   cancelled: 'default',
   awaiting_choice: 'warning',
   chosen: 'success',
+  awaiting_recommend: 'default',
 }
 
 export const SOURCE_LABEL: Record<TaskSource, string> = {
   manual: '手动',
   folder_batch: '文件夹批次',
   monitor: '自动监控',
+}
+
+/** 候选策略 of a folder recommendation (ADR 0015). */
+export const STRATEGY_LABEL: Record<CandidateStrategy, string> = {
+  cheapest: '最省空间',
+  balanced: '折中',
+  safest: '最稳妥',
+}
+
+/** A 小组's picture: "1920×1080 · HDR10". */
+export function groupLabel(g: { width: number; height: number; range: string }): string {
+  return `${g.width}×${g.height} · ${g.range}`
+}
+
+/** "2 已发布 · 1 运行中", most first. */
+export function stateCounts(list: Task[]): string {
+  const n = new Map<TaskState, number>()
+  for (const t of list) n.set(t.state, (n.get(t.state) ?? 0) + 1)
+  return [...n.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([s, c]) => `${c} ${STATE_LABEL[s]}`)
+    .join(' · ')
 }
 
 export const ENCODER_LABEL: Record<Encoder, string> = {
@@ -148,6 +181,8 @@ export function outcomeSummary(t: Task): string {
   switch (t.state) {
     case 'queued':
       return '等待空闲的 ' + (t.quota === 'gpu' ? 'GPU' : 'CPU') + ' 配额'
+    case 'awaiting_recommend':
+      return '等待这组的推荐结论'
     case 'running':
       return '编码和校验中'
     case 'failed':

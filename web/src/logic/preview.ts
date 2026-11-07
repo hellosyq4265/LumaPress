@@ -1,8 +1,8 @@
 // What the "new transcode" form tells the user before anything is queued:
 // the single-file preview turned into notes and a go/no-go, and a folder
-// batch's skipped files grouped by reason.
-import type { Attempt, Preview, SkippedFile, VolumeEstimate } from '../api/types'
-import { formatTime } from './format'
+// batch's skipped files grouped by reason, and its 小组 by directory.
+import type { Attempt, BatchPreview, GroupPreview, Preview, SkippedFile, VolumeEstimate } from '../api/types'
+import { dirName, formatTime } from './format'
 import { SPACE_NOTE, estimateLine, isShort } from './space'
 
 export type NoteKind = 'error' | 'warning' | 'info'
@@ -89,6 +89,7 @@ export const SKIP_LABEL: Record<string, string> = {
   attempted: '同一方案尝试过（可勾选「包含尝试过的文件」）',
   already_processed: '已处理过（可勾选「强制处理」）',
   probe_failed: '探测失败',
+  protective_skip: '保护性跳过',
   unreadable: '无法读取',
 }
 
@@ -112,4 +113,36 @@ export function relativeTo(dir: string, path: string): string {
   const d = dir.replace(/[\\/]+$/, '')
   if (path.startsWith(d) && (path[d.length] === '/' || path[d.length] === '\\')) return path.slice(d.length + 1)
   return path
+}
+
+export interface DirRow {
+  dir: string
+  /** Its 小组 (ADR 0015), in the order the server lists them. */
+  groups: GroupPreview[]
+  /** Skipped files in it, by reason. */
+  skipped: { code: string; label: string; count: number }[]
+  /** Nothing in it will be transcoded. */
+  gray: boolean
+}
+
+/** A folder recommendation's preview by directory, sorted by path. */
+export function groupTree(p: BatchPreview): DirRow[] {
+  const dirs = new Map<string, DirRow>()
+  const row = (dir: string) => {
+    let r = dirs.get(dir)
+    if (!r) dirs.set(dir, (r = { dir, groups: [], skipped: [], gray: true }))
+    return r
+  }
+  for (const g of p.groups ?? []) {
+    const r = row(g.dir)
+    r.groups.push(g)
+    r.gray = false
+  }
+  for (const s of p.skipped) {
+    const r = row(dirName(s.path))
+    const known = r.skipped.find((x) => x.code === s.code)
+    if (known) known.count++
+    else r.skipped.push({ code: s.code, label: SKIP_LABEL[s.code] ?? s.code, count: 1 })
+  }
+  return [...dirs.values()].sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0))
 }

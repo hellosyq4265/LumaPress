@@ -265,9 +265,24 @@ pub struct RoutePlan {
     /// Hidden lead-ins the output cannot hide; plans stored before M6 have none.
     #[serde(default)]
     pub lead_in_trims: Vec<LeadInTrim>,
+    /// Cover images Matroska keeps as attachments: left out of the mapping,
+    /// extracted and attached again after every other stream.
+    #[serde(default)]
+    pub cover_attachments: Vec<u32>,
 }
 
 impl RoutePlan {
+    /// Where source stream `index` lands in the candidate: covers attached
+    /// again go last, the streams after them move up. Chapter tracks are
+    /// left out, but they are always last and move nothing.
+    pub fn output_index(&self, info: &MediaInfo, index: u32) -> u32 {
+        let covers = &self.cover_attachments;
+        match covers.iter().position(|&c| c == index) {
+            Some(k) => (info.streams.len() - self.chapter_tracks.len() - covers.len() + k) as u32,
+            None => index - covers.iter().filter(|&&c| c < index).count() as u32,
+        }
+    }
+
     pub fn scales(&self, info: &MediaInfo) -> bool {
         let v = info
             .stream(self.video_index)
@@ -445,6 +460,7 @@ pub fn plan(
     );
 
     let lead_in_trims = lead_in_trims(info, stream.index, container);
+    let cover_attachments = cover_attachments(info, container, &chapter_tracks);
     warnings.extend(lead_in_trims.iter().map(|t| {
         format!(
             "第 {} 条流开头有 {} 个被 MP4 编辑列表藏起来的包，MKV 藏不住，舍弃",
@@ -484,6 +500,50 @@ pub fn plan(
         chapter_tracks,
         warnings,
         lead_in_trims,
+        cover_attachments,
+    })
+}
+
+/// Into Matroska, the cover images (`attached_pic`) at the end of the
+/// source. FFmpeg's Matroska muxer writes a copied cover as an ordinary
+/// one-frame video track, so the command leaves these out of the mapping and
+/// attaches the extracted image again, which comes back as the same cover
+/// after the other attachments. Only covers followed by nothing but
+/// attachments (and chapter tracks, which are left out) qualify, so no
+/// track moves: an MKV source's covers are attachments and always do.
+fn cover_attachments(info: &MediaInfo, container: Container, chapter_tracks: &[u32]) -> Vec<u32> {
+    if container != Container::Mkv {
+        return Vec::new();
+    }
+    let mut covers = Vec::new();
+    for s in info.streams.iter().rev() {
+        if chapter_tracks.contains(&s.index) || s.kind == StreamKind::Attachment {
+            continue;
+        }
+        if !(s.is_cover_art() && cover_mimetype(s).is_some()) {
+            break;
+        }
+        covers.push(s.index);
+    }
+    covers.reverse();
+    covers
+}
+
+/// The MIME type a cover is attached with: its own tag (from a Matroska
+/// attachment), else the one its codec implies.
+pub(crate) fn cover_mimetype(s: &StreamInfo) -> Option<&str> {
+    let tagged = s
+        .tags
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("mimetype"))
+        .map(|(_, v)| v.as_str());
+    tagged.or(match s.codec_name.as_str() {
+        "mjpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "bmp" => Some("image/bmp"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
     })
 }
 

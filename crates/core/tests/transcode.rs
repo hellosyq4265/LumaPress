@@ -4,6 +4,7 @@ use std::path::Path;
 
 use fncompress_core::{
     command,
+    dovi::WorkFiles,
     encoder::Encoder,
     probe::{MediaInfo, ProbeDepth, Prober, StreamKind},
     route::{self, RouteOptions, SkipCode},
@@ -30,7 +31,9 @@ fn encode(
     let info = prober.probe(src, ProbeDepth::Full, None).unwrap();
     let plan = route::plan(&info, src, &snapshot.profile, &RouteOptions::default()).unwrap();
     let candidate = command::candidate_path(src, plan.container);
-    let cmd = command::build(&info, &plan, snapshot, src, &candidate);
+    let mut work = WorkFiles::default();
+    let covers = command::extract_covers(&info, &plan, snapshot, src, &mut work, None).unwrap();
+    let cmd = command::build(&info, &plan, snapshot, src, &covers, &candidate);
     let mut progress = 0;
     command::run(
         &cmd,

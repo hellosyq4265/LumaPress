@@ -189,6 +189,9 @@ pub struct Expectation {
     /// Source chapter tracks the plan does not copy.
     #[serde(default)]
     pub chapter_tracks: Vec<u32>,
+    /// Source covers attached again after every other stream.
+    #[serde(default)]
+    pub cover_attachments: Vec<u32>,
 }
 
 impl Expectation {
@@ -205,6 +208,7 @@ impl Expectation {
             hdr10_plus: plan.dynamic_range.hdr10_plus(),
             lead_in_trims: plan.lead_in_trims.clone(),
             chapter_tracks: plan.chapter_tracks.clone(),
+            cover_attachments: plan.cover_attachments.clone(),
         }
     }
 
@@ -298,21 +302,26 @@ pub fn verify(
 
     // Chapter tracks are compared as chapters: the source's that the plan
     // leaves out, and the one FFmpeg's MP4 muxer writes for the chapters.
-    let src_streams: Vec<_> = src
+    // Covers attached again come last.
+    let (mut src_streams, covers): (Vec<_>, Vec<_>) = src
         .streams
         .iter()
         .filter(|s| !exp.chapter_tracks.contains(&s.index))
-        .collect();
+        .partition(|s| !exp.cover_attachments.contains(&s.index));
+    src_streams.extend(covers);
     let out_streams: Vec<_> = out
         .streams
         .iter()
         .filter(|s| !out.is_chapter_track(s))
         .collect();
+    // In candidate order, each stream at its position (chapter tracks are
+    // last, so only covers attached again and what follows them move).
     let same_layout = src_streams.len() == out_streams.len()
         && src_streams
             .iter()
             .zip(&out_streams)
-            .all(|(a, b)| a.index == b.index && a.kind == b.kind);
+            .enumerate()
+            .all(|(at, (a, b))| a.kind == b.kind && b.index as usize == at);
     let pairs: Vec<_> = src_streams.into_iter().zip(out_streams).collect();
     if !exp.chapter_tracks.is_empty() {
         let tracks: Vec<_> = exp.chapter_tracks.iter().map(u32::to_string).collect();
@@ -761,6 +770,9 @@ const MUXER_STREAM_TAGS: &[&str] = &[
     "NUMBER_OF_",
     "_STATISTICS_",
     "CREATION_TIME",
+    // What a Matroska attachment needs; added to an MP4 cover attached again.
+    "FILENAME",
+    "MIMETYPE",
 ];
 /// Tags compared as track properties instead.
 const PROPERTY_TAGS: &[&str] = &["LANGUAGE", "TITLE", "NAME"];
@@ -1015,6 +1027,7 @@ mod tests {
             hdr10_plus: false,
             lead_in_trims: vec![],
             chapter_tracks: vec![],
+            cover_attachments: vec![],
         }
     }
 

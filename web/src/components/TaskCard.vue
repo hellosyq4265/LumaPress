@@ -10,6 +10,7 @@ import {
   baseName,
   dirName,
   formatUntil,
+  groupLabel,
   outcomeSummary,
   progressView,
 } from '../logic/format'
@@ -22,19 +23,29 @@ const emit = defineEmits<{ open: [id: number]; batch: [id: number] }>()
 const t = computed(() => props.task)
 const waitingForSpace = computed(() => t.value.state === 'queued' && space.value.waiting_tasks.includes(t.value.id))
 const progress = computed(() => progressView(t.value.progress))
+// A 小组's recommendation (ADR 0015) is titled by its directory and picture.
+const title = computed(() => {
+  const g = t.value.group
+  return g ? `${baseName(g.dir)} · ${groupLabel(g)}` : baseName(t.value.path)
+})
+const dir = computed(() => t.value.group?.dir ?? dirName(t.value.path))
+const kind = computed(() =>
+  t.value.type !== 'recommend' ? SOURCE_LABEL[t.value.source] : t.value.group ? '按子文件夹推荐' : '样片推荐',
+)
 const encoder = computed(() => ENCODER_LABEL[t.value.snapshot.profile?.encoder] ?? t.value.snapshot.profile?.encoder)
 </script>
 
 <template>
   <NCard size="small" hoverable class="task-card" @click="emit('open', t.id)">
     <div class="row">
-      <div class="name" :title="t.path">{{ baseName(t.path) }}</div>
+      <div class="name" :title="t.path">{{ title }}</div>
       <NTag v-if="waitingForSpace" size="small" type="warning" :bordered="false">等待存储空间</NTag>
       <NTag size="small" :type="STATE_TAG[t.state]" :bordered="false">{{ STATE_LABEL[t.state] }}</NTag>
     </div>
     <div class="meta">
-      <span v-if="!mobile" class="dir" :title="dirName(t.path)">{{ dirName(t.path) }}</span>
-      <span>{{ t.type === 'recommend' ? '样片推荐' : SOURCE_LABEL[t.source] }}</span>
+      <span v-if="!mobile" class="dir" :title="dir">{{ dir }}</span>
+      <span>{{ kind }}</span>
+      <span v-if="t.group" :title="t.path">代表 {{ baseName(t.path) }}</span>
       <a v-if="t.batch_id" class="batch" @click.stop="emit('batch', t.batch_id)">批次 #{{ t.batch_id }}</a>
       <span v-if="!mobile && encoder">{{ encoder }}</span>
     </div>

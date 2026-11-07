@@ -1,11 +1,13 @@
-//! HTTP API (ADR 0002): one task resource `/api/tasks`, SSE at
-//! `/api/events`, one error shape, OpenAPI generated from the handlers.
+//! HTTP API (ADR 0002): one task resource `/api/tasks`, events over SSE at
+//! `/api/events` and over a WebSocket at `/api/ws`, one error shape, OpenAPI
+//! generated from the handlers.
 
 mod config;
 mod fs;
 mod sse;
 mod system;
 mod tasks;
+mod ws;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -32,7 +34,7 @@ use crate::{
 pub struct ApiState {
     pub app: Arc<App>,
     pub info: Arc<SystemInfo>,
-    /// Turns true when the server shuts down; SSE streams end then, so the
+    /// Turns true when the server shuts down; event streams end then, so the
     /// graceful shutdown does not wait for them forever.
     pub shutdown: watch::Receiver<bool>,
     /// The front end served outside `/api`.
@@ -69,7 +71,7 @@ impl IntoResponse for AppError {
 #[openapi(
     info(
         title = "fncompress",
-        description = "飞牛 NAS 视频压缩服务。错误统一为 `{ error: { code, message, details } }`；进度通过 SSE `/api/events` 推送。"
+        description = "飞牛 NAS 视频压缩服务。错误统一为 `{ error: { code, message, details } }`；进度通过 SSE `/api/events` 或 WebSocket `/api/ws` 推送。"
     ),
     components(schemas(ErrorBody, crate::events::Event)),
     tags(
@@ -87,6 +89,7 @@ fn api() -> OpenApiRouter<ApiState> {
         .merge(system::routes())
         .merge(fs::routes())
         .merge(sse::routes())
+        .merge(ws::routes())
 }
 
 /// The OpenAPI document (also served at `/api/openapi.json`).

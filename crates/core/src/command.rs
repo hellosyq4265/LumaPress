@@ -16,10 +16,11 @@ use std::{
 use serde::Serialize;
 
 use crate::{
+    dovi::WorkFiles,
     encoder::{Encoder, Hw},
     marker::{ProcessedMarker, MP4_TAG},
-    probe::{ffmpeg_input, DoviConfig, MediaInfo},
-    route::{Container, RoutePlan},
+    probe::{ffmpeg_input, DoviConfig, MediaInfo, StreamInfo},
+    route::{self, Container, RoutePlan},
     settings::{Profile, SettingsSnapshot},
     tool::{self, CancelToken, ToolError},
 };
@@ -33,6 +34,10 @@ pub struct EncodeCommand {
     /// it on the GPU; [`run`] falls back to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub software_decode: Option<Vec<OsString>>,
+    /// Frame rate of the encoded video, for progress while FFmpeg cannot
+    /// tell the output time (see [`run`]).
+    #[serde(skip)]
+    pub frame_rate: Option<f64>,
 }
 
 impl EncodeCommand {
@@ -55,6 +60,7 @@ impl EncodeCommand {
             args: args.clone(),
             output: self.output.clone(),
             software_decode: None,
+            frame_rate: self.frame_rate,
         })
     }
 
@@ -83,15 +89,18 @@ pub fn marker_for(snapshot: &SettingsSnapshot) -> ProcessedMarker {
     }
 }
 
+/// `covers` are the files [`extract_covers`] wrote for the plan's
+/// `cover_attachments`.
 pub fn build(
     info: &MediaInfo,
     plan: &RoutePlan,
     snapshot: &SettingsSnapshot,
     input: &Path,
+    covers: &[PathBuf],
     output: &Path,
 ) -> EncodeCommand {
     with_decode_fallback(snapshot, plan, |hw| {
-        build_with(info, plan, snapshot, input, None, hw, output)
+        build_with(info, plan, snapshot, input, None, covers, hw, output)
     })
 }
 
@@ -105,10 +114,20 @@ pub fn build_injected_mux(
     snapshot: &SettingsSnapshot,
     input: &Path,
     video: &Path,
+    covers: &[PathBuf],
     output: &Path,
 ) -> EncodeCommand {
     // Nothing is decoded: the video is copied from `video`.
-    build_with(info, plan, snapshot, input, Some(video), false, output)
+    build_with(
+        info,
+        plan,
+        snapshot,
+        input,
+        Some(video),
+        covers,
+        false,
+        output,
+    )
 }
 
 /// `build(hw_decode)`, decoding on the GPU when the settings and encoder
@@ -128,12 +147,14 @@ fn with_decode_fallback(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_with(
     info: &MediaInfo,
     plan: &RoutePlan,
     snapshot: &SettingsSnapshot,
     input: &Path,
     video: Option<&Path>,
+    covers: &[PathBuf],
     hw_decode: bool,
     output: &Path,
 ) -> EncodeCommand {
@@ -162,15 +183,16 @@ fn build_with(
     }
 
     let mut push = |items: &[&str]| a.extend(items.iter().map(OsString::from));
+    // In candidate order: covers attached again come after these.
     let copied = || {
-        info.streams
-            .iter()
-            .filter(|s| !plan.chapter_tracks.contains(&s.index))
+        info.streams.iter().filter(|s| {
+            !plan.chapter_tracks.contains(&s.index) && !plan.cover_attachments.contains(&s.index)
+        })
     };
     match video {
         None => {
             push(&["-map", "0"]);
-            for i in &plan.chapter_tracks {
+            for i in plan.chapter_tracks.iter().chain(&plan.cover_attachments) {
                 push(&["-map", &format!("-0:{i}")]);
             }
         }
@@ -186,9 +208,8 @@ fn build_with(
             }
             // Any stream -map_metadata turns off FFmpeg's own per-stream
             // copy, so every stream's tags (language, title) are named.
-            for s in copied() {
-                let i = s.index;
-                push(&[&format!("-map_metadata:s:{i}"), &format!("0:s:{i}")]);
+            for (o, s) in copied().enumerate() {
+                push(&[&format!("-map_metadata:s:{o}"), &format!("0:s:{}", s.index)]);
             }
         }
     }
@@ -196,7 +217,7 @@ fn build_with(
     for t in &plan.lead_in_trims {
         // Packets in demux order; `n` does not depend on timestamp offsets.
         push(&[
-            &format!("-bsf:{}", t.stream),
+            &format!("-bsf:{}", plan.output_index(info, t.stream)),
             &format!(r"noise=drop=lt(n\,{})", t.packets),
         ]);
     }
@@ -222,14 +243,25 @@ fn build_with(
     // MP4 keeps track titles as `name`; copied into MKV that stays a plain
     // NAME tag, which players do not show as the track name.
     if plan.container == Container::Mkv && plan.container_changed {
-        for s in copied() {
+        for (o, s) in copied().enumerate() {
             let tag = |key: &str| s.tags.iter().find(|(k, _)| k.eq_ignore_ascii_case(key));
             if let (Some((_, name)), None) = (tag("name"), tag("title")) {
-                push(&[
-                    &format!("-metadata:s:{}", s.index),
-                    &format!("title={name}"),
-                ]);
+                push(&[&format!("-metadata:s:{o}"), &format!("title={name}")]);
             }
+        }
+    }
+
+    let first_cover = copied().count();
+    let mut attach: Vec<OsString> = Vec::new();
+    for (k, (&i, file)) in plan.cover_attachments.iter().zip(covers).enumerate() {
+        let Some(s) = info.stream(i) else { continue };
+        attach.extend(["-attach".into(), ffmpeg_input(file)]);
+        let o = first_cover + k;
+        for (key, value) in cover_tags(s) {
+            attach.extend([
+                format!("-metadata:s:{o}").into(),
+                format!("{key}={value}").into(),
+            ]);
         }
     }
 
@@ -257,6 +289,7 @@ fn build_with(
     }
     push(&["-max_muxing_queue_size", "4096"]);
     push(&["-f", plan.container.muxer(), "-n"]);
+    a.extend(attach);
     a.push(ffmpeg_input(output));
 
     EncodeCommand {
@@ -264,7 +297,21 @@ fn build_with(
         args: a,
         output: output.to_owned(),
         software_decode: None,
+        frame_rate: video_frame_rate(info, v),
     }
+}
+
+/// Average frame rate of stream `video`.
+pub(crate) fn video_frame_rate(info: &MediaInfo, video: u32) -> Option<f64> {
+    let rate = info
+        .stream(video)?
+        .video
+        .as_ref()?
+        .avg_frame_rate
+        .as_deref()?;
+    let (n, d) = rate.split_once('/').unwrap_or((rate, "1"));
+    let (n, d) = (n.parse::<f64>().ok()?, d.parse::<f64>().ok()?);
+    (n > 0.0 && d > 0.0).then(|| n / d)
 }
 
 /// Sample entry of a Dolby Vision video in MP4: the source's own when it was
@@ -344,6 +391,7 @@ fn trial_with(
         args: a,
         output: output.to_owned(),
         software_decode: None,
+        frame_rate: video_frame_rate(info, plan.video_index),
     }
 }
 
@@ -472,6 +520,73 @@ pub fn candidate_path(source: &Path, container: Container) -> PathBuf {
     work_path(source, container.extension())
 }
 
+/// Where [`extract_covers`] writes the plan's `cover_attachments`.
+pub fn cover_paths(info: &MediaInfo, plan: &RoutePlan, source: &Path) -> Vec<PathBuf> {
+    plan.cover_attachments
+        .iter()
+        .map(|&i| {
+            let ext = info
+                .stream(i)
+                .and_then(route::cover_mimetype)
+                .map_or("img", cover_extension);
+            work_path(source, &format!("cover.{ext}"))
+        })
+        .collect()
+}
+
+/// Writes each cover the plan attaches again to its [`cover_paths`] file,
+/// registered in `work` for removal. The packet is the image file itself.
+pub fn extract_covers(
+    info: &MediaInfo,
+    plan: &RoutePlan,
+    snapshot: &SettingsSnapshot,
+    source: &Path,
+    work: &mut WorkFiles,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<PathBuf>, ToolError> {
+    let paths = cover_paths(info, plan, source);
+    for (&i, path) in plan.cover_attachments.iter().zip(&paths) {
+        let path = work.add(path.clone());
+        let mut cmd = Command::new(&snapshot.global.ffmpeg);
+        cmd.args(["-hide_banner", "-nostdin", "-nostats", "-v", "error", "-i"])
+            .arg(ffmpeg_input(source))
+            .args(["-map", &format!("0:{i}"), "-c", "copy"])
+            .args(["-f", "image2", "-update", "1", "-n"])
+            .arg(ffmpeg_input(&path));
+        tool::run_capture(&mut cmd, Duration::from_secs(300), cancel)?;
+    }
+    Ok(paths)
+}
+
+/// The tags a cover is attached with: its own, plus the MIME type and file
+/// name a Matroska attachment needs when it had none (an MP4 cover).
+fn cover_tags(s: &StreamInfo) -> Vec<(String, String)> {
+    let mut tags: Vec<_> = s.tags.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let has = |tags: &[(String, String)], key: &str| {
+        tags.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
+    };
+    let mimetype = route::cover_mimetype(s)
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    if !has(&tags, "filename") {
+        tags.push((
+            "filename".into(),
+            format!("cover.{}", cover_extension(&mimetype)),
+        ));
+    }
+    if !has(&tags, "mimetype") {
+        tags.push(("mimetype".into(), mimetype));
+    }
+    tags
+}
+
+fn cover_extension(mimetype: &str) -> &str {
+    match mimetype {
+        "image/jpeg" => "jpg",
+        other => other.strip_prefix("image/").unwrap_or("img"),
+    }
+}
+
 /// Unique hidden path next to the source ending in `.{suffix}`, for the
 /// candidate and the intermediate files of Dolby Vision and HDR10+ routes.
 pub fn work_path(source: &Path, suffix: &str) -> PathBuf {
@@ -491,6 +606,63 @@ pub struct Progress {
     pub out_time_s: f64,
     /// Encode speed relative to real time, when FFmpeg reports it.
     pub speed: Option<f64>,
+}
+
+/// Reads the `-progress` blocks of one run.
+///
+/// FFmpeg's output time is the earliest of all output streams', and a
+/// stream that gets no packet before the end (an attachment or attached
+/// picture copied from the source) keeps it, and the speed, `N/A` for the
+/// whole encode. The encoded video's frames, counted at its frame rate, stand
+/// in for it then, and the speed is taken from the wall clock.
+#[derive(Debug, Default)]
+struct ProgressReader {
+    frame_rate: Option<f64>,
+    out_time_s: Option<f64>,
+    frames: Option<u64>,
+    speed: Option<f64>,
+}
+
+impl ProgressReader {
+    fn new(frame_rate: Option<f64>) -> Self {
+        Self {
+            frame_rate,
+            ..Self::default()
+        }
+    }
+
+    /// The block's progress at its last line (`progress=`); `elapsed` since
+    /// the run started.
+    fn line(&mut self, line: &str, elapsed: Duration) -> Option<Progress> {
+        let (key, value) = line.split_once('=')?;
+        match key {
+            "out_time_us" => {
+                self.out_time_s = value.parse::<i64>().ok().map(|us| us as f64 / 1e6);
+            }
+            "frame" => self.frames = value.parse().ok(),
+            "speed" => self.speed = value.trim_end_matches('x').trim().parse().ok(),
+            "progress" => return Some(self.progress(elapsed)),
+            _ => {}
+        }
+        None
+    }
+
+    fn progress(&self, elapsed: Duration) -> Progress {
+        if let Some(out_time_s) = self.out_time_s {
+            return Progress {
+                out_time_s,
+                speed: self.speed,
+            };
+        }
+        let Some(out_time_s) = self.frames.zip(self.frame_rate).map(|(n, r)| n as f64 / r) else {
+            return Progress::default();
+        };
+        let secs = elapsed.as_secs_f64();
+        Progress {
+            out_time_s,
+            speed: self.speed.or((secs > 0.0).then(|| out_time_s / secs)),
+        }
+    }
 }
 
 /// Runs the encode. On any failure the partial output is removed. A GPU
@@ -534,21 +706,11 @@ fn run_once(
     cancel: Option<&CancelToken>,
     on_progress: &mut impl FnMut(Progress),
 ) -> Result<String, ToolError> {
-    let mut current = Progress::default();
+    let mut reader = ProgressReader::new(cmd.frame_rate);
     let started = std::time::Instant::now();
     let result = tool::run_lines(&mut cmd.to_command(), timeout, cancel, |line| {
-        let Some((key, value)) = line.split_once('=') else {
-            return;
-        };
-        match key {
-            "out_time_us" => {
-                if let Ok(us) = value.parse::<i64>() {
-                    current.out_time_s = us as f64 / 1e6;
-                }
-            }
-            "speed" => current.speed = value.trim_end_matches('x').trim().parse().ok(),
-            "progress" => on_progress(current),
-            _ => {}
+        if let Some(p) = reader.line(line, started.elapsed()) {
+            on_progress(p);
         }
     });
     if result.is_err() {
@@ -685,6 +847,7 @@ mod tests {
             &plan,
             &snapshot,
             Path::new(source),
+            &[],
             Path::new("/m/out.tmp"),
         );
         // The software-decode command (GPU decoding has its own test).
@@ -790,12 +953,101 @@ mod tests {
                 &snapshot,
                 Path::new("/m/a.mp4"),
                 Path::new("/m/v.mkv"),
+                &[],
                 Path::new("/m/out.tmp"),
             );
             let a: Vec<_> = mux.args.iter().map(|a| a.to_string_lossy()).collect();
             assert!(a.iter().any(|x| x == "0:2"));
             assert!(!a.iter().any(|x| x.ends_with(":3")), "{a:?}");
         }
+    }
+
+    #[test]
+    fn matroska_cover_is_attached_again_last() {
+        let mut info = info("matroska,webm", "yuv420p", &[]);
+        let tags = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        info.streams.push(StreamInfo {
+            index: 3,
+            tags: tags(&[("filename", "c.jpg"), ("mimetype", "image/jpeg")]),
+            ..info.streams[0].clone()
+        });
+        info.streams.push(StreamInfo {
+            index: 4,
+            kind: StreamKind::Attachment,
+            codec_name: "ttf".into(),
+            tags: tags(&[("filename", "f.ttf"), ("mimetype", "font/ttf")]),
+            disposition: BTreeSet::new(),
+            ..info.streams[2].clone()
+        });
+        let (a, plan) = args(&info, "/m/a.mkv", Profile::default());
+        // The cover before the video stays a stream; only a trailing one moves.
+        assert_eq!(plan.cover_attachments, [3]);
+        assert_eq!(plan.output_index(&info, 3), 4);
+        assert_eq!(plan.output_index(&info, 4), 3);
+        assert_eq!(plan.output_index(&info, 2), 2);
+        assert!(has(&a, &["-map", "0", "-map", "-0:3"]), "{a:?}");
+        // `args` passes no files; with one the attachment follows.
+        assert!(!a.iter().any(|x| x == "-attach"));
+
+        let snapshot = SettingsSnapshot::default();
+        let covers = [PathBuf::from("/m/c.jpg")];
+        let full = build(
+            &info,
+            &plan,
+            &snapshot,
+            Path::new("/m/a.mkv"),
+            &covers,
+            Path::new("/m/o"),
+        );
+        let a: Vec<_> = full
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(has(&a, &["-attach", "file:/m/c.jpg"]), "{a:?}");
+        assert!(has(&a, &["-metadata:s:4", "filename=c.jpg"]));
+        assert!(has(&a, &["-metadata:s:4", "mimetype=image/jpeg"]));
+
+        let mux = build_injected_mux(
+            &info,
+            &plan,
+            &snapshot,
+            Path::new("/m/a.mkv"),
+            Path::new("/m/v.mkv"),
+            &covers,
+            Path::new("/m/o"),
+        );
+        let a: Vec<_> = mux
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let maps: Vec<_> = a
+            .windows(2)
+            .filter(|w| w[0] == "-map")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(maps, ["0:0", "1:0", "0:2", "0:4"]);
+        assert!(has(&a, &["-map_metadata:s:3", "0:s:4"]), "{a:?}");
+        assert!(has(&a, &["-attach", "file:/m/c.jpg"]));
+
+        // An MP4 cover gets the MIME type and file name an attachment needs.
+        let mp4_cover = StreamInfo {
+            codec_name: "png".into(),
+            ..info.streams[0].clone()
+        };
+        assert_eq!(
+            cover_tags(&mp4_cover),
+            [
+                ("filename".to_owned(), "cover.png".to_owned()),
+                ("mimetype".to_owned(), "image/png".to_owned())
+            ]
+        );
     }
 
     #[test]
@@ -938,6 +1190,7 @@ mod tests {
                 &plan,
                 &snapshot,
                 Path::new("/m/a.mkv"),
+                &[],
                 Path::new("/m/o"),
             );
             let trial = build_trial(
@@ -984,6 +1237,7 @@ mod tests {
             &snapshot,
             Path::new("/m/a.mkv"),
             Path::new("/m/v.mkv"),
+            &[],
             Path::new("/m/o"),
         );
         assert!(!mux.hw_decode());
@@ -1141,6 +1395,53 @@ libva info: va_openDriver() returns 0
         assert_eq!(error_lines(stderr), ["[hevc @ 0x1] Invalid NAL unit size"]);
     }
 
+    fn read_progress(frame_rate: Option<f64>, out: &str, elapsed_s: u64) -> Vec<Progress> {
+        let mut reader = ProgressReader::new(frame_rate);
+        out.lines()
+            .filter_map(|l| reader.line(l, Duration::from_secs(elapsed_s)))
+            .collect()
+    }
+
+    #[test]
+    fn progress_reads_the_output_time() {
+        let out = "frame=480\nout_time_us=20019000\nspeed=26.9x\nprogress=continue\n";
+        let p = read_progress(Some(24.0), out, 1);
+        assert_eq!(
+            p,
+            [Progress {
+                out_time_s: 20.019,
+                speed: Some(26.9)
+            }]
+        );
+    }
+
+    #[test]
+    fn progress_counts_frames_while_the_output_time_is_unknown() {
+        // FFmpeg 8.1 mid-encode, with font attachments copied from an MKV:
+        // a stream with no packet yet keeps the output time unknown.
+        let out = "\
+progress=continue
+frame=357
+fps=356.92
+stream_0_0_q=22.0
+bitrate=N/A
+total_size=8126464
+out_time_us=N/A
+out_time_ms=N/A
+out_time=N/A
+dup_frames=0
+drop_frames=0
+speed=N/A
+progress=continue
+";
+        let p = read_progress(Some(23.8), out, 5);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[1].out_time_s, 15.0);
+        assert_eq!(p[1].speed, Some(3.0));
+        // Without a frame rate there is nothing to count by.
+        assert_eq!(read_progress(None, out, 5)[1], Progress::default());
+    }
+
     #[test]
     fn display_quotes_awkward_arguments() {
         let cmd = EncodeCommand {
@@ -1152,6 +1453,7 @@ libva info: va_openDriver() returns 0
             ],
             output: "/m/x".into(),
             software_decode: None,
+            frame_rate: None,
         };
         assert_eq!(
             cmd.display(),

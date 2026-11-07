@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { PresetResult, RecommendCandidate, Recommendation, Trial } from '../api/types'
+import type { PresetResult, RecommendCandidate, Recommendation, Task, Trial } from '../api/types'
 import { task } from '../test/fixtures'
 import { outcomeSummary, progressView } from './format'
 import {
@@ -290,6 +290,30 @@ describe('results', () => {
     expect(outcomeSummary(task(1, { ...base, state: 'queued' }))).toBe('等待空闲的 CPU 配额（推荐一次只运行一个）')
     expect(outcomeSummary(task(1, { ...base, state: 'failed', error: '没有质量值……' }))).toBe('没有质量值……')
     expect(outcomeSummary(task(1, { ...base, state: 'discarded' }))).toBe('没有选择候选')
+  })
+})
+
+describe('小组', () => {
+  const pick = cand('medium', 27, 95.4, 3400, 0.42, 3_400_000)
+  const group = { dir: '/vol1/TV/S01', width: 1920, height: 1080, range: 'SDR', options: {}, pick }
+  const head = (over: Partial<Task>) =>
+    task(1, { type: 'recommend', source: 'folder_batch', quota: 'cpu', path: '/vol1/TV/S01/e1.mkv', group, ...over })
+
+  it('summarises the recommendation of a 小组', () => {
+    expect(outcomeSummary(head({ state: 'queued' }))).toBe('等待推荐（推荐一次只运行一个）')
+    expect(outcomeSummary(head({ state: 'chosen' }))).toBe('预设 medium 质量 27 · 最低样片分 95.40 · 样片上节省约 58.0%')
+    expect(outcomeSummary(head({ state: 'chosen', choice: { preset: 'medium', quality: 27, profile_id: 's01' } }))).toBe(
+      '预设 medium 质量 27 · 最低样片分 95.40 · 样片上节省约 58.0% · 已保存为方案 s01',
+    )
+    const failed = '推荐失败：VMAF 100 在质量 1 也达不到'
+    expect(outcomeSummary(head({ state: 'failed', error: failed, group: { ...group, pick: null } }))).toBe(failed)
+    const tooLittle = '预判收益不足：这组推荐的候选（预设 medium 质量 27）在样片上只节省 3.0%（需要 5%）'
+    expect(outcomeSummary(head({ state: 'insufficient_savings', error: tooLittle }))).toBe(tooLittle)
+    expect(outcomeSummary(task(2, { state: 'awaiting_recommend', group_id: 1 }))).toBe('等待这组的推荐结论')
+  })
+
+  it('names a profile saved from a 小组 after its directory', () => {
+    expect(defaultChoice(head({}), 'medium', 27)).toEqual({ id: 'rec-1-medium-q27', name: '推荐：S01 预设 medium 质量 27' })
   })
 })
 

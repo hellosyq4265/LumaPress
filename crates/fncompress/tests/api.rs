@@ -466,6 +466,65 @@ async fn stopping_ends_event_streams() {
     assert!(end.is_ok(), "SSE stream closed on shutdown");
 }
 
+/// Serves `router` on a local port and opens `path` there as a WebSocket;
+/// forwards each text message, parsed.
+async fn subscribe_ws(router: Router, path: &str) -> mpsc::UnboundedReceiver<Value> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}{path}"))
+        .await
+        .unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(m)) = ws.next().await {
+            if let tokio_tungstenite::tungstenite::Message::Text(t) = m {
+                let _ = tx.send(serde_json::from_str(&t).unwrap());
+            }
+        }
+    });
+    rx
+}
+
+async fn next(ws: &mut mpsc::UnboundedReceiver<Value>) -> Value {
+    tokio::time::timeout(Duration::from_secs(8), ws.recv())
+        .await
+        .expect("a message within 8 s")
+        .expect("socket open")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn websocket_carries_the_events_and_pings() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(None, dir.path()).await;
+    // Through the gateway prefix, as the front end opens it there.
+    let mut ws = subscribe_ws(s.router(), "/app/fncompress/api/ws").await;
+    assert_eq!(next(&mut ws).await, json!({ "event": "ready" }));
+    let (status, _) = call(
+        &s.router(),
+        "PUT",
+        "/api/profiles/default",
+        Some(json!({
+            "name": "软件 HEVC（x265）",
+            "profile": { "encoder": "libx265", "quality": 30, "preset": "ultrafast" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        next(&mut ws).await,
+        json!({ "event": "config_changed", "section": "profiles" })
+    );
+    // Other events (the monitor's status) may come first.
+    while next(&mut ws).await != json!({ "event": "ping" }) {}
+    s.stop().await;
+    let end = tokio::time::timeout(Duration::from_secs(5), async {
+        while ws.recv().await.is_some() {}
+    })
+    .await;
+    assert!(end.is_ok(), "WebSocket closed on shutdown");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn browsing_and_batch_preview() {
     let tools = require_tools!();

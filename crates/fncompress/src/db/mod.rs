@@ -116,6 +116,13 @@ ALTER TABLE tasks ADD COLUMN recommend TEXT;
 ALTER TABLE tasks ADD COLUMN recommendation TEXT;
 ALTER TABLE tasks ADD COLUMN choice TEXT;
 "#,
+    r#"
+-- 按子文件夹分别推荐 (ADR 0015): a 小组's transcodes point at its
+-- recommendation, which describes the 小组.
+ALTER TABLE tasks ADD COLUMN group_id INTEGER;
+ALTER TABLE tasks ADD COLUMN group_info TEXT;
+CREATE INDEX tasks_group ON tasks(group_id);
+"#,
 ];
 
 pub struct Db {
