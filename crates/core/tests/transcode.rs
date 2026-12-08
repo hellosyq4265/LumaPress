@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use fncompress_core::{
+use lumapress_core::{
     command,
     dovi::WorkFiles,
     encoder::Encoder,

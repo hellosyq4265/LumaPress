@@ -42,14 +42,14 @@ async function acknowledge() {
   >
     <div class="notice">
       <NAlert type="error" :show-icon="false" class="warn">
-        fncompress 还在测试阶段，可能有没发现的问题。转码通过校验后会<b>替换源片</b>，视频有可能损坏或丢失内容。
+        LumaPress 还在测试阶段，可能有没发现的问题。转码通过校验后会<b>替换源片</b>，视频有可能损坏或丢失内容。
         <b>不要用在重要的、没有备份的视频上。</b>
       </NAlert>
       <p>已有的保护能降低风险，但不能保证绝对安全：</p>
       <ul>
         <li>成品要通过校验（时长、音画同步、帧数、画质等）才替换；校验发现不了所有问题。</li>
         <li>
-          替换前源片先进回收目录（源片旁边的 <code>.fncompress-recycle</code>），保留 {{ recycleDays }} 天，期间可以手动找回。回收目录和源片在同一块存储上，存储本身出故障时会一起丢失。
+          替换前源片先进回收目录（源片旁边的 <code>.lumapress-recycle</code>），保留 {{ recycleDays }} 天，期间可以手动找回。回收目录和源片在同一块存储上，存储本身出故障时会一起丢失。
         </li>
         <li v-if="observeLeft > 0">
           观察模式：接下来 {{ observeLeft }} 个文件不论校验结果都先等你确认，再决定是否替换。

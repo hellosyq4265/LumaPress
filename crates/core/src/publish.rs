@@ -266,7 +266,7 @@ mod tests {
     fn setup(source_name: &str) -> Setup {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join(source_name);
-        let candidate = dir.path().join(format!(".{source_name}.fncompress-1.tmp"));
+        let candidate = dir.path().join(format!(".{source_name}.lumapress-1.tmp"));
         fs::write(&source, b"original source bytes").unwrap();
         fs::write(&candidate, b"smaller").unwrap();
         let recycle = dir.path().join(recycle::DEFAULT_DIR);

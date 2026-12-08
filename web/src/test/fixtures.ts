@@ -33,7 +33,7 @@ export function report(findings: Report['findings'] = []): Report {
 export function candidate(r: Report = report(), saved_pct = 40): Candidate {
   return {
     source: '/vol1/a.mkv',
-    path: '/vol1/.a.fncompress-1-x.mkv',
+    path: '/vol1/.a.lumapress-1-x.mkv',
     target: '/vol1/a.mkv',
     source_identity: identity,
     identity,

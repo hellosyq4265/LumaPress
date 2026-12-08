@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     encoder::Encoder,
-    marker::{ProcessedMarker, METADATA_KEY, MP4_TAG},
+    marker::{strip_mp4_markers, ProcessedMarker, LEGACY_METADATA_KEY, METADATA_KEY, MP4_TAG},
     probe::{DoviConfig, MediaInfo, PacketStats, ProbeDepth, StreamInfo, StreamKind, VideoParams},
     route::{ExpectedLoss, LeadInTrim, RoutePlan},
     settings::VerifyThresholds,
@@ -800,7 +800,10 @@ fn check_global_tags(f: &mut Findings, src: &MediaInfo, out: &MediaInfo) {
         "COMPATIBLE_BRANDS",
     ];
     let split = |info: &MediaInfo| {
-        let mut user = upper_tags(&info.format.tags, &[METADATA_KEY, "KEYWORDS"]);
+        let mut user = upper_tags(
+            &info.format.tags,
+            &[METADATA_KEY, LEGACY_METADATA_KEY, "KEYWORDS"],
+        );
         let muxer: BTreeMap<_, _> = MUXER
             .iter()
             .filter_map(|k| user.remove(*k).map(|v| (k.to_string(), v)))
@@ -812,7 +815,7 @@ fn check_global_tags(f: &mut Findings, src: &MediaInfo, out: &MediaInfo) {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(MP4_TAG))
             .map(|(_, v)| v.as_str())
-            .map(|v| v.find("FNCOMPRESS=").map_or(v, |at| &v[..at]).trim())
+            .map(|v| strip_mp4_markers(v).trim())
             .filter(|v| !v.is_empty());
         if let Some(kw) = kw {
             user.insert("KEYWORDS".into(), kw.into());

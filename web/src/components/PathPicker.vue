@@ -12,7 +12,7 @@ import { emptyView } from '../logic/picker'
 const props = defineProps<{ show: boolean; mode: 'file' | 'dir'; start?: string }>()
 const emit = defineEmits<{ 'update:show': [v: boolean]; pick: [path: string] }>()
 
-const LAST_DIR = 'fncompress.lastDir'
+const LAST_DIR = 'lumapress.lastDir'
 const remembered = () => {
   try {
     return localStorage.getItem(LAST_DIR) ?? undefined

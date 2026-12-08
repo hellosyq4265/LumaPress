@@ -7,7 +7,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use fncompress_core::{
+use lumapress_core::{
     encoder::Encoder,
     hdr10plus,
     pipeline::{self, Candidate, Job, Outcome},
@@ -169,7 +169,7 @@ fn candidates_without_hdr10_plus_are_rejected() {
 #[test]
 fn recommendations_inject_the_samples_messages() {
     let tools = require_tools!();
-    let scorer = std::env::var_os("FNCOMPRESS_SCORING_FFMPEG")
+    let scorer = std::env::var_os("LUMAPRESS_SCORING_FFMPEG")
         .map_or_else(|| tools.ffmpeg.clone(), PathBuf::from);
     let usable = recommend::probe_scorer(&scorer)
         .map(drop)

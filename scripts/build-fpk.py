@@ -1,4 +1,4 @@
-"""Builds the fnOS package (ADR 0012): target/fpk/fncompress-<version>.fpk.
+"""Builds the fnOS package (ADR 0012): target/fpk/lumapress-<version>.fpk.
 
     cd web; npm run build; cd ..; cargo nas
     python -I scripts/build-fpk.py [--version 0.1.0-test] [--runtime DIR] [--runtime-sha256 HEX] [--local]
@@ -43,7 +43,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "packaging" / "fnos"
-BINARY = ROOT / "target" / "x86_64-unknown-linux-musl" / "release" / "fncompress"
+BINARY = ROOT / "target" / "x86_64-unknown-linux-musl" / "release" / "lumapress"
 RUNTIME = ROOT / "runtime"
 RUNTIME_ZIP = "scoring-linux-x86_64.zip"
 RUNTIME_SHA256 = "2bf5029c1683ed0ac862279f4da5dc807a5d315b67b8a64a85df0d8d6a1f70aa"
@@ -168,7 +168,7 @@ def main():
     out = out_dir / f"{appname}-{version}.fpk"
 
     if args.local:
-        app = tgz([("fncompress", binary, 0o755)] + tree(PKG / "app" / "ui", "ui") + runtime + legal + config, mtime)
+        app = tgz([("lumapress", binary, 0o755)] + tree(PKG / "app" / "ui", "ui") + runtime + legal + config, mtime)
         manifest = manifest.rstrip("\n") + f"\nchecksum              = {hashlib.md5(app).hexdigest()}\n"
         outer = (
             [("app.tgz", app, 0o644)]
@@ -184,7 +184,7 @@ def main():
         project = (
             [("manifest", manifest.encode("utf-8"), 0o644)]
             + icons
-            + [("app", None, 0), ("app/fncompress", binary, 0o755)]
+            + [("app", None, 0), ("app/lumapress", binary, 0o755)]
             + tree(PKG / "app" / "ui", "app/ui")
             + [(f"app/{name}", data, mode) for name, data, mode in runtime + legal]
             + tree(PKG / "cmd", "cmd", executable=True)
@@ -221,7 +221,7 @@ def main():
         assert len(cmds) == 9 and all(m.mode & 0o777 == 0o755 for m in cmds), [(m.name, oct(m.mode)) for m in cmds]
         with tarfile.open(fileobj=io.BytesIO(inner)) as a:
             names = {m.name.removeprefix("./"): m for m in a.getmembers()}
-            assert names["fncompress"].mode & 0o777 == 0o755
+            assert names["lumapress"].mode & 0o777 == 0o755
             assert names["ui/config"].isfile()
             assert f"runtime/{RUNTIME_ZIP}" in names
             assert all(n in names for n, _, _ in legal)

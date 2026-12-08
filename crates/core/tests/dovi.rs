@@ -6,7 +6,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use fncompress_core::{
+use lumapress_core::{
     dovi::{self, mkv},
     encoder::Encoder,
     pipeline::{self, Candidate, Job, Outcome},
@@ -112,7 +112,7 @@ macro_rules! require_env {
         match env() {
             Some(e) => e,
             None => {
-                eprintln!("skipped: needs ffmpeg/ffprobe and dovi_tool (FNCOMPRESS_DOVI_TOOL)");
+                eprintln!("skipped: needs ffmpeg/ffprobe and dovi_tool (LUMAPRESS_DOVI_TOOL)");
                 return;
             }
         }
@@ -519,7 +519,7 @@ fn without_dovi_tool_the_route_is_skipped() {
 #[test]
 fn recommendations_score_through_the_display_proxy() {
     let e = require_env!();
-    let scorer = std::env::var_os("FNCOMPRESS_SCORING_FFMPEG")
+    let scorer = std::env::var_os("LUMAPRESS_SCORING_FFMPEG")
         .map_or_else(|| e.tools.ffmpeg.clone(), PathBuf::from);
     let usable = recommend::probe_scorer(&scorer)
         .map(drop)

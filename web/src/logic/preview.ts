@@ -53,7 +53,7 @@ export function adviseOnPreview(p: Preview, force: boolean): PreviewAdvice {
     needsForce = true
     notes.push({
       kind: 'warning',
-      title: `已被 fncompress 处理过（方案 ${p.marker.profile}）`,
+      title: `已被 LumaPress 处理过（方案 ${p.marker.profile}）`,
       text: '再次压缩通常收益很小。确实要处理，请勾选「强制处理」。',
     })
   } else if (p.marker && force) {

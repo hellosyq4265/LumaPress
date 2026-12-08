@@ -1,5 +1,5 @@
 [package]
-name = "fncompress-core"
+name = "lumapress-core"
 description = "Media probing, encode commands, tiered verification, publication and recycling."
 version.workspace = true
 edition.workspace = true

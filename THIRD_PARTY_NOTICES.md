@@ -2,7 +2,7 @@
 
 ## fpk-converter
 
-fncompress 受 fpk-converter 启发，部分逻辑实现参考了这个项目。代码是用 Rust 重新写的，没有逐行照搬。
+LumaPress 受 fpk-converter 启发，部分逻辑实现参考了这个项目。代码是用 Rust 重新写的，没有逐行照搬。
 
 - 项目：fpk-converter
 - 仓库：https://github.com/yang1245789/fpk-converter

@@ -6,7 +6,7 @@ mod common;
 
 use std::path::Path;
 
-use fncompress_core::{
+use lumapress_core::{
     encoder::Encoder,
     pipeline::{self, Job, Outcome},
     predict,
@@ -78,7 +78,7 @@ fn leftovers(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains(".fncompress-"))
+        .filter(|n| n.contains(".lumapress-"))
         .collect()
 }
 

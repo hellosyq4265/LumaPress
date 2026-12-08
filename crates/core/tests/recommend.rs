@@ -2,7 +2,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use fncompress_core::{
+use lumapress_core::{
     encoder::Encoder,
     probe::Prober,
     recommend::{
@@ -14,15 +14,15 @@ use fncompress_core::{
     tool::CancelToken,
 };
 
-/// The scoring FFmpeg: `FNCOMPRESS_SCORING_FFMPEG`, else the test FFmpeg
+/// The scoring FFmpeg: `LUMAPRESS_SCORING_FFMPEG`, else the test FFmpeg
 /// when it has libvmaf. `None` skips the test.
 fn scorer(tools: &common::Tools) -> Option<PathBuf> {
-    let path = std::env::var_os("FNCOMPRESS_SCORING_FFMPEG")
+    let path = std::env::var_os("LUMAPRESS_SCORING_FFMPEG")
         .map_or_else(|| tools.ffmpeg.clone(), PathBuf::from);
     match recommend::probe_scorer(&path) {
         Ok(_) => Some(path),
         Err(e) => {
-            eprintln!("skipped: no usable scorer ({e}); set FNCOMPRESS_SCORING_FFMPEG");
+            eprintln!("skipped: no usable scorer ({e}); set LUMAPRESS_SCORING_FFMPEG");
             None
         }
     }

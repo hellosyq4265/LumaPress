@@ -2,7 +2,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use fncompress_core::probe::{DynamicRange, JsonDirCache, ProbeDepth, Prober, StreamKind};
+use lumapress_core::probe::{DynamicRange, JsonDirCache, ProbeDepth, Prober, StreamKind};
 
 #[test]
 fn full_probe_of_a_generated_mkv() {
@@ -45,7 +45,7 @@ fn full_probe_of_a_generated_mkv() {
             "-disposition:s:0",
             "forced",
             "-metadata",
-            "FNCOMPRESS=1;v=0.1.0;profile=movies",
+            "LUMAPRESS=1;v=0.1.0;profile=movies",
             src.to_str().unwrap(),
         ],
     );
@@ -129,7 +129,7 @@ fn mp4_cover_art_is_not_the_primary_video() {
             "-disposition:v:1",
             "attached_pic",
             "-metadata",
-            "keywords=FNCOMPRESS=1;v=0.1.0;profile=tv",
+            "keywords=LUMAPRESS=1;v=0.1.0;profile=tv",
             src.to_str().unwrap(),
         ],
     );

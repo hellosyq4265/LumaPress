@@ -1,13 +1,13 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "fncompress",
+    "title": "LumaPress",
     "description": "飞牛 NAS 视频压缩服务。错误统一为 `{ error: { code, message, details } }`；进度通过 SSE `/api/events` 或 WebSocket `/api/ws` 推送。",
     "license": {
       "name": "LicenseRef-PolyForm-Noncommercial-1.0.0",
       "identifier": "LicenseRef-PolyForm-Noncommercial-1.0.0"
     },
-    "version": "0.1.3"
+    "version": "0.2.0"
   },
   "paths": {
     "/api/attempts": {
@@ -1972,7 +1972,7 @@
       },
       "Encoder": {
         "type": "string",
-        "description": "Video encoders fncompress can drive. AV1 variants are only offered when the\nstartup probe proves they actually encode on this machine.",
+        "description": "Video encoders lumapress can drive. AV1 variants are only offered when the\nstartup probe proves they actually encode on this machine.",
         "enum": [
           "libx264",
           "libx265",
@@ -2412,7 +2412,7 @@
               "string",
               "null"
             ],
-            "description": "`None`: `.fncompress-recycle` next to each source, which keeps the\nrecycle on the source's filesystem.",
+            "description": "`None`: `.lumapress-recycle` next to each source, which keeps the\nrecycle on the source's filesystem.",
             "default": null
           },
           "recycle_retention_days": {

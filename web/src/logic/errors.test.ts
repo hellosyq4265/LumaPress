@@ -23,7 +23,7 @@ describe('errors', () => {
 
   it('has a message for anything thrown', () => {
     expect(errorMessage(new ApiError(404, 'not_found', '任务 #3 不存在'))).toBe('任务 #3 不存在')
-    expect(errorMessage(new TypeError('Failed to fetch'))).toBe('无法连接到 fncompress 服务')
+    expect(errorMessage(new TypeError('Failed to fetch'))).toBe('无法连接到 LumaPress 服务')
     expect(errorMessage(new Error('x'))).toBe('x')
     expect(errorMessage('y')).toBe('y')
   })

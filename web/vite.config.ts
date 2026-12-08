@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
 
-// Dev server on 5173 proxies /api to fncompress on 5180. The build is
+// Dev server on 5173 proxies /api to lumapress on 5180. The build is
 // embedded in the binary with rust-embed and served from 5180 directly.
 // Relative base and API URLs keep the app working behind a path prefix.
 export default defineConfig({

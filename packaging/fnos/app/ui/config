@@ -1,13 +1,13 @@
 {
     ".url": {
-        "fncompress.main": {
-            "title": "视频压缩",
+        "lumapress.main": {
+            "title": "LumaPress",
             "icon": "images/icon_{0}.png",
             "type": "iframe",
             "protocol": "",
-            "gatewayPrefix": "/app/fncompress",
+            "gatewayPrefix": "/app/lumapress",
             "gatewaySocket": "app.sock",
-            "url": "/app/fncompress/",
+            "url": "/app/lumapress/",
             "allUsers": false,
             "control": {
                 "accessPerm": "readonly"

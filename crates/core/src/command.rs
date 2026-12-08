@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::{
     dovi::WorkFiles,
     encoder::{Encoder, Hw},
-    marker::{ProcessedMarker, MP4_TAG},
+    marker::{strip_mp4_markers, ProcessedMarker, MP4_TAG},
     probe::{ffmpeg_input, DoviConfig, MediaInfo, StreamInfo},
     route::{self, Container, RoutePlan},
     settings::{Profile, SettingsSnapshot},
@@ -276,7 +276,7 @@ fn build_with(
                 .find(|(k, _)| k.eq_ignore_ascii_case(MP4_TAG))
                 .map(|(_, v)| v.as_str())
                 // Re-processing replaces our old marker instead of stacking it.
-                .map(|kw| kw.find("FNCOMPRESS=").map_or(kw, |at| &kw[..at]));
+                .map(strip_mp4_markers);
             let keywords = marker.mp4_keywords(existing);
             push(&["-metadata", &format!("{MP4_TAG}={keywords}")]);
             push(&["-movflags", "+faststart"]);
@@ -595,7 +595,7 @@ pub fn work_path(source: &Path, suffix: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     source.with_file_name(format!(
-        ".{name}.fncompress-{}-{nonce:x}.{suffix}",
+        ".{name}.lumapress-{}-{nonce:x}.{suffix}",
         std::process::id()
     ))
 }
@@ -915,7 +915,7 @@ mod tests {
             &a,
             &[
                 "-metadata",
-                &format!("FNCOMPRESS=1;v={version};profile=movies")
+                &format!("LUMAPRESS=1;v={version};profile=movies")
             ]
         ));
         assert!(has(&a, &["-f", "matroska", "-n", "file:/m/out.tmp"]));
@@ -1290,7 +1290,7 @@ mod tests {
         assert!(has(&a, &["-an", "-sn", "-dn", "-f", "matroska", "-n"]));
         assert!(!a
             .iter()
-            .any(|x| x.starts_with("FNCOMPRESS") || x == "-disposition:0"));
+            .any(|x| x.starts_with("LUMAPRESS") || x.starts_with("FNCOMPRESS") || x == "-disposition:0"));
     }
 
     #[test]
@@ -1315,7 +1315,7 @@ mod tests {
             &a,
             &[
                 "-metadata",
-                &format!("keywords=anime FNCOMPRESS=1;v={version};profile=tv")
+                &format!("keywords=anime LUMAPRESS=1;v={version};profile=tv")
             ]
         ));
         assert!(has(&a, &["-movflags", "+faststart"]));
@@ -1378,7 +1378,7 @@ mod tests {
         let p = candidate_path(Path::new("/m/Movie (2020).mkv"), Container::Mp4);
         assert_eq!(p.parent(), Some(Path::new("/m")));
         let name = p.file_name().unwrap().to_string_lossy();
-        assert!(name.starts_with(".Movie (2020).mkv.fncompress-"), "{name}");
+        assert!(name.starts_with(".Movie (2020).mkv.lumapress-"), "{name}");
         assert!(name.ends_with(".mp4"));
     }
 
@@ -1448,7 +1448,7 @@ progress=continue
             program: "ffmpeg".into(),
             args: vec![
                 "-metadata".into(),
-                "FNCOMPRESS=1;v=1".into(),
+                "LUMAPRESS=1;v=1".into(),
                 "file:/m/a b.mkv".into(),
             ],
             output: "/m/x".into(),
@@ -1457,7 +1457,7 @@ progress=continue
         };
         assert_eq!(
             cmd.display(),
-            "ffmpeg -metadata 'FNCOMPRESS=1;v=1' 'file:/m/a b.mkv'"
+            "ffmpeg -metadata 'LUMAPRESS=1;v=1' 'file:/m/a b.mkv'"
         );
     }
 

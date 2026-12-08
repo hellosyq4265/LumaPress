@@ -1,4 +1,4 @@
-//! fncompress core: everything that touches media files, independent of the
+//! lumapress core: everything that touches media files, independent of the
 //! HTTP server and the task scheduler. M1 builds this crate out behind the CLI.
 
 pub mod caps;

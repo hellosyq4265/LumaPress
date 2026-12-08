@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use fncompress_core::{
+use lumapress_core::{
     encoder::Encoder,
     pipeline::{self, Job, Outcome},
     probe::{ProbeDepth, Prober},
@@ -75,7 +75,7 @@ fn hidden_leftovers(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains(".fncompress-") && n != recycle::DEFAULT_DIR)
+        .filter(|n| n.contains(".lumapress-") && n != recycle::DEFAULT_DIR)
         .collect()
 }
 

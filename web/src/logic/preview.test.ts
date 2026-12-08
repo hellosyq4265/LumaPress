@@ -44,7 +44,7 @@ describe('adviseOnPreview', () => {
   it('asks for force on processed files', () => {
     const p = preview({
       marker: { profile: 'hq', version: '1' },
-      skip: { code: 'already_processed', message: '已被 fncompress 处理过' },
+      skip: { code: 'already_processed', message: '已被 LumaPress 处理过' },
     })
     const a = adviseOnPreview(p, false)
     expect(a.notes).toHaveLength(1)

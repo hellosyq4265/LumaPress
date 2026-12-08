@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Video encoders fncompress can drive. AV1 variants are only offered when the
+/// Video encoders lumapress can drive. AV1 variants are only offered when the
 /// startup probe proves they actually encode on this machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

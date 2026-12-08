@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn a_file_is_on_the_volume_of_its_directory() {
         let dir = std::env::temp_dir();
-        let file = dir.join(format!("fncompress-space-{}", std::process::id()));
+        let file = dir.join(format!("lumapress-space-{}", std::process::id()));
         std::fs::write(&file, b"x").unwrap();
         let v = volume_of(&file).unwrap().unwrap();
         let d = volume_of(&dir).unwrap().unwrap();

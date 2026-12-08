@@ -1,16 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/fncompress"]
+members = ["crates/core", "crates/lumapress"]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 publish = false
 
 [workspace.dependencies]
-fncompress-core = { path = "crates/core" }
+lumapress-core = { path = "crates/core" }
 anyhow = "1"
 thiserror = "2"
 clap = { version = "4", features = ["derive", "env"] }

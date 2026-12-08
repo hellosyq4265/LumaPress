@@ -31,7 +31,7 @@ export function errorFromBody(status: number, text: string): ApiError {
 /** What to show for any thrown value. */
 export function errorMessage(e: unknown): string {
   if (e instanceof ApiError) return e.message
-  if (e instanceof TypeError) return '无法连接到 fncompress 服务'
+  if (e instanceof TypeError) return '无法连接到 LumaPress 服务'
   if (e instanceof Error) return e.message
   return String(e)
 }

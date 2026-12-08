@@ -1,5 +1,5 @@
 //! Shared helpers for integration tests that need FFmpeg. Tools come from
-//! `FNCOMPRESS_FFMPEG` / `FNCOMPRESS_FFPROBE` or `PATH`; without them the tests
+//! `LUMAPRESS_FFMPEG` / `LUMAPRESS_FFPROBE` or `PATH`; without them the tests
 //! print a note and pass, so `cargo test` still works on a bare machine.
 
 #![allow(dead_code)]
@@ -24,8 +24,8 @@ pub fn tools() -> Option<Tools> {
         ok.then_some(path)
     };
     let tools = Tools {
-        ffmpeg: find("FNCOMPRESS_FFMPEG", "ffmpeg")?,
-        ffprobe: find("FNCOMPRESS_FFPROBE", "ffprobe")?,
+        ffmpeg: find("LUMAPRESS_FFMPEG", "ffmpeg")?,
+        ffprobe: find("LUMAPRESS_FFPROBE", "ffprobe")?,
     };
     Some(tools)
 }
@@ -38,7 +38,7 @@ macro_rules! require_tools {
             Some(t) => t,
             None => {
                 eprintln!(
-                    "skipped: ffmpeg/ffprobe not found (set FNCOMPRESS_FFMPEG/FNCOMPRESS_FFPROBE)"
+                    "skipped: ffmpeg/ffprobe not found (set LUMAPRESS_FFMPEG/LUMAPRESS_FFPROBE)"
                 );
                 return;
             }
@@ -85,9 +85,9 @@ pub const SRT: &str = "1
 hello
 ";
 
-/// dovi_tool from `FNCOMPRESS_DOVI_TOOL` or `PATH`, if it runs.
+/// dovi_tool from `LUMAPRESS_DOVI_TOOL` or `PATH`, if it runs.
 pub fn dovi_tool() -> Option<PathBuf> {
-    let path = std::env::var_os("FNCOMPRESS_DOVI_TOOL")
+    let path = std::env::var_os("LUMAPRESS_DOVI_TOOL")
         .map_or_else(|| PathBuf::from("dovi_tool"), PathBuf::from);
     let ok = Command::new(&path)
         .arg("--version")
@@ -103,7 +103,7 @@ macro_rules! require_dovi_tool {
         match common::dovi_tool() {
             Some(t) => t,
             None => {
-                eprintln!("skipped: dovi_tool not found (set FNCOMPRESS_DOVI_TOOL)");
+                eprintln!("skipped: dovi_tool not found (set LUMAPRESS_DOVI_TOOL)");
                 return;
             }
         }
@@ -283,11 +283,11 @@ pub fn hdr10_plus_source(
     );
     let messages: Vec<_> = (0..secs * 24).map(hdr10_plus_message).collect();
     let plus = dir.join(format!("{name}.plus.mkv"));
-    let metadata = fncompress_core::dovi::mkv::FrameMetadata {
+    let metadata = lumapress_core::dovi::mkv::FrameMetadata {
         rpus: None,
         hdr10_plus: Some(&messages),
     };
-    fncompress_core::dovi::mkv::inject_frames(&video, &metadata, &plus).unwrap();
+    lumapress_core::dovi::mkv::inject_frames(&video, &metadata, &plus).unwrap();
     let src = dir.join(name);
     ffmpeg(
         tools,

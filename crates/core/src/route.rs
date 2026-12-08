@@ -315,7 +315,7 @@ pub fn plan(
         if !opts.force {
             return Err(skip(
                 SkipCode::AlreadyProcessed,
-                format!("已被 fncompress 处理过（方案 {}）", marker.profile),
+                format!("已被 LumaPress 处理过（方案 {}）", marker.profile),
             ));
         }
         warnings.push(format!(

@@ -4,21 +4,21 @@
 #
 # The service runs as the package user (config/privilege, in the render
 # group for QSV/VAAPI). Layout:
-#   $TRIM_APPDEST/fncompress                     the binary (front end embedded)
+#   $TRIM_APPDEST/lumapress                     the binary (front end embedded)
 #   $TRIM_APPDEST/runtime/scoring-*.zip          the scoring runtime (ADR 0006)
-#   $TRIM_APPDEST/app.sock                       unified gateway socket (/app/fncompress/),
+#   $TRIM_APPDEST/app.sock                       unified gateway socket (/app/lumapress/),
 #                                                administrators only (X-Trim-Isadmin)
 #   127.0.0.1:$TRIM_SERVICE_PORT                 the same API, for checks on the NAS only
 #   $TRIM_PKGVAR/data                            database (--data-dir)
 #   $TRIM_PKGVAR/scoring                         the scoring runtime, unpacked
 #   $TRIM_PKGVAR/authorized_paths                TRIM_DATA_ACCESSIBLE_PATHS (browse roots)
-#   $TRIM_PKGVAR/fncompress.log                  service log
+#   $TRIM_PKGVAR/lumapress.log                  service log
 
 APP="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)/target}"
-VAR="${TRIM_PKGVAR:-/tmp/fncompress}"
+VAR="${TRIM_PKGVAR:-/tmp/lumapress}"
 PORT="${TRIM_SERVICE_PORT:-5180}"
-LOG="$VAR/fncompress.log"
-PIDFILE="$VAR/fncompress.pid"
+LOG="$VAR/lumapress.log"
+PIDFILE="$VAR/lumapress.pid"
 SOCK="$APP/app.sock"
 ERR="${TRIM_TEMP_LOGFILE:-$VAR/error.log}"
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin${PATH:+:$PATH}"
@@ -33,7 +33,7 @@ fail() { note "$1"; printf '%s\n' "$1" > "$ERR"; exit 1; }
 running() {
     [ -f "$PIDFILE" ] || return 1
     pid=$(tr -dc 0-9 < "$PIDFILE")
-    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && grep -q fncompress "/proc/$pid/cmdline" 2>/dev/null
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && grep -q lumapress "/proc/$pid/cmdline" 2>/dev/null
 }
 
 # Unpacks the scoring runtime when its checksum changed. Failure only
@@ -70,7 +70,7 @@ start() {
     chmod 700 "$VAR/data"
     chmod -R go-w "$VAR/scoring" 2>/dev/null
     chmod 644 "$LOG" "$PIDFILE" "$VAR/authorized_paths" 2>/dev/null
-    [ -x "$APP/fncompress" ] || fail "安装包不完整：没有 $APP/fncompress，请重新安装。"
+    [ -x "$APP/lumapress" ] || fail "安装包不完整：没有 $APP/lumapress，请重新安装。"
     # Keep one previous log.
     if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 10485760 ]; then
         mv -f "$LOG" "$LOG.1"
@@ -80,7 +80,7 @@ start() {
     printf '%s\n' "$TRIM_DATA_ACCESSIBLE_PATHS" > "$VAR/authorized_paths"
 
     cd "$VAR" || fail "无法进入 $VAR"
-    RUST_LOG="${RUST_LOG:-info}" "$APP/fncompress" serve \
+    RUST_LOG="${RUST_LOG:-info}" "$APP/lumapress" serve \
         --listen "127.0.0.1:$PORT" \
         --data-dir "$VAR/data" \
         --socket "$SOCK" \
@@ -92,7 +92,7 @@ start() {
     chmod 644 "$PIDFILE"
     # The encoder trial runs before the port opens; a crash shows at once.
     sleep 2
-    running || fail "fncompress 启动后立即退出，日志末尾：
+    running || fail "lumapress 启动后立即退出，日志末尾：
 $(tail -n 20 "$LOG")"
 }
 

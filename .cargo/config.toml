@@ -3,4 +3,4 @@
 # (rusqlite "bundled" compiles SQLite with zig cc, so no system libs are needed.)
 
 [alias]
-nas = "zigbuild --release --target x86_64-unknown-linux-musl -p fncompress"
+nas = "zigbuild --release --target x86_64-unknown-linux-musl -p lumapress"

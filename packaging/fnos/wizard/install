@@ -8,15 +8,19 @@
             },
             {
                 "type": "tips",
-                "helpText": "fncompress 压缩视频画面，保留音轨、字幕、章节和 HDR/杜比视界元数据；成品通过校验后才替换源片，源片先进回收目录保留 14 天。"
+                "helpText": "LumaPress 压缩视频画面，保留音轨、字幕、章节和 HDR/杜比视界元数据；成品通过校验后才替换源片，源片先进回收目录保留 14 天。"
             },
             {
                 "type": "tips",
-                "helpText": "<b>授权目录</b>：应用以专用用户 fncompress 运行，只能读写你授权的目录。安装后请到 <b>应用设置 → 授权目录</b> 添加要压缩或监控的视频目录，并给<b>读写</b>权限。"
+                "helpText": "<b>授权目录</b>：应用以专用用户 lumapress 运行，只能读写你授权的目录。安装后请到 <b>应用设置 → 授权目录</b> 添加要压缩或监控的视频目录，并给<b>读写</b>权限。"
             },
             {
                 "type": "tips",
                 "helpText": "<b>核显</b>：应用用户会加入 render 组，用 Intel QSV / VAAPI 编码，不需要 root。样片推荐的评分工具（FFmpeg 8.1.3 + libvmaf + libplacebo、dovi_tool 2.3.4）随安装包提供，首次启动时校验并解压到应用数据目录。"
+            },
+            {
+                "type": "tips",
+                "helpText": "<b>旧版迁移</b>：若此前安装过旧版 <code>fncompress</code>，请先在旧版中清空回收站并卸载，再安装新版 LumaPress。旧版已压制完成的视频仍会被自动识别并跳过，不会重复压制；旧版留下的 <code>.fncompress-recycle</code> 回收目录不会被新版管理，需要时请手动处理。"
             },
             {
                 "type": "checkbox",

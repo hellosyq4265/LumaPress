@@ -5,6 +5,7 @@
 import { computed, h, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NBadge, NButton, NDrawer, NDrawerContent, NMenu, NScrollbar, useThemeVars, type MenuOption } from 'naive-ui'
+import logoUrl from '../assets/logo.svg'
 import { pages } from '../pages'
 import { taskShortageLine } from '../logic/space'
 import { countByView } from '../logic/tasks'
@@ -46,9 +47,9 @@ const menuOptions = computed<MenuOption[]>(() =>
   })),
 )
 const active = computed(() => route.path)
-const title = computed(() => (route.meta.title as string | undefined) ?? 'fncompress')
+const title = computed(() => (route.meta.title as string | undefined) ?? 'LumaPress')
 
-watch(title, (t) => (document.title = `${t} · fncompress`), { immediate: true })
+watch(title, (t) => (document.title = `${t} · LumaPress`), { immediate: true })
 watch(mobile, (m) => !m && (drawer.value = false))
 
 function go(key: string) {
@@ -60,7 +61,10 @@ function go(key: string) {
 <template>
   <div class="shell">
     <aside v-if="!mobile" class="sider" :style="{ borderRight: `1px solid ${theme.dividerColor}` }">
-      <div class="brand">fncompress</div>
+      <div class="brand">
+        <img :src="logoUrl" class="brand-logo" alt="LumaPress" />
+        <span>LumaPress</span>
+      </div>
       <NMenu :options="menuOptions" :value="active" @update:value="go" />
       <div class="sider-foot"><ConnectionBadge /></div>
     </aside>
@@ -88,7 +92,13 @@ function go(key: string) {
       </NScrollbar>
     </div>
     <NDrawer v-model:show="drawer" placement="left" :width="220">
-      <NDrawerContent title="fncompress" body-content-style="padding: 0">
+      <NDrawerContent body-content-style="padding: 0">
+        <template #header>
+          <span class="drawer-brand">
+            <img :src="logoUrl" class="brand-logo" alt="LumaPress" />
+            <span>LumaPress</span>
+          </span>
+        </template>
         <NMenu :options="menuOptions" :value="active" @update:value="go" />
       </NDrawerContent>
     </NDrawer>
@@ -107,9 +117,22 @@ function go(key: string) {
   flex-direction: column;
 }
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   padding: 18px 24px 10px;
   font-weight: 600;
   font-size: 17px;
+}
+.drawer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+.brand-logo {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
 }
 .sider-foot {
   margin-top: auto;

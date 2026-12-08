@@ -93,7 +93,7 @@ pub fn parameter_sets(
 /// its first frame.
 pub fn prepend(file: &Path, nals: &[Vec<u8>]) -> Result<(), ToolError> {
     let unexpected = |message: String| ToolError::Unexpected {
-        program: "fncompress".into(),
+        program: "lumapress".into(),
         message,
     };
     let mut whole = file.as_os_str().to_owned();

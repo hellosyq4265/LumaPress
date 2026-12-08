@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{identity::FileIdentity, settings::GlobalSettings};
 
 /// Default recycle directory name, created next to each source.
-pub const DEFAULT_DIR: &str = ".fncompress-recycle";
+pub const DEFAULT_DIR: &str = ".lumapress-recycle";
 const ENTRY_FILE: &str = "entry.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,7 +37,7 @@ pub struct RecycleEntry {
     pub replaced_by: PathBuf,
 }
 
-/// Recycle directory for `source`: the configured one, or `.fncompress-recycle`
+/// Recycle directory for `source`: the configured one, or `.lumapress-recycle`
 /// in the source's directory (same filesystem, so recycling is a rename).
 pub fn dir_for(source: &Path, global: &GlobalSettings) -> PathBuf {
     match &global.recycle_dir {
@@ -189,7 +189,7 @@ mod tests {
         let g = GlobalSettings::default();
         assert_eq!(
             dir_for(Path::new("/vol1/Movies/a.mkv"), &g),
-            Path::new("/vol1/Movies/.fncompress-recycle")
+            Path::new("/vol1/Movies/.lumapress-recycle")
         );
         let g = GlobalSettings {
             recycle_dir: Some("/vol1/recycle".into()),

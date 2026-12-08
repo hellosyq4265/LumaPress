@@ -1,6 +1,9 @@
 //! Processed marker stored in the output container's global metadata, e.g.
-//! `FNCOMPRESS=1;v=0.1.0;profile=movies-hevc`. Auto-monitoring always skips a
+//! `LUMAPRESS=1;v=0.1.0;profile=movies-hevc`. Auto-monitoring always skips a
 //! file that carries it; manual transcodes may force through with a warning.
+//!
+//! Files processed before the rename carry `FNCOMPRESS=...` instead. That key
+//! is still read (never written), so an existing library is not re-encoded.
 //!
 //! MKV stores it under its own key. MP4 only keeps arbitrary keys with
 //! `-movflags +use_metadata_tags`, which also drops cover art, so there the
@@ -10,11 +13,23 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-/// Global metadata key written with `-metadata FNCOMPRESS=...`.
-pub const METADATA_KEY: &str = "FNCOMPRESS";
+/// Global metadata key written with `-metadata LUMAPRESS=...`.
+pub const METADATA_KEY: &str = "LUMAPRESS";
 
-/// MP4 tag that carries `FNCOMPRESS=...` as text (see module docs).
+/// Key written by versions before the rename (read only).
+pub const LEGACY_METADATA_KEY: &str = "FNCOMPRESS";
+
+/// MP4 tag that carries `LUMAPRESS=...` as text (see module docs).
 pub const MP4_TAG: &str = "keywords";
+
+/// `keywords` without our marker (new or legacy) and what follows it.
+pub fn strip_mp4_markers(keywords: &str) -> &str {
+    let at = [METADATA_KEY, LEGACY_METADATA_KEY]
+        .iter()
+        .filter_map(|key| keywords.find(&format!("{key}=")))
+        .min();
+    at.map_or(keywords, |at| &keywords[..at])
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -51,20 +66,27 @@ impl ProcessedMarker {
         })
     }
 
-    /// Finds the marker in container tags: our own key (any case), or
-    /// `FNCOMPRESS=...` at the end of the MP4 `keywords` tag.
+    /// Finds the marker in container tags: our own key or the legacy one (any
+    /// case), or `LUMAPRESS=...` / `FNCOMPRESS=...` at the end of the MP4
+    /// `keywords` tag.
     pub fn find(tags: &BTreeMap<String, String>) -> Option<Self> {
         let get = |key: &str| {
             tags.iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(key))
                 .map(|(_, v)| v.as_str())
         };
-        if let Some(m) = get(METADATA_KEY).and_then(Self::parse) {
-            return Some(m);
+        for key in [METADATA_KEY, LEGACY_METADATA_KEY] {
+            if let Some(m) = get(key).and_then(Self::parse) {
+                return Some(m);
+            }
         }
         let keywords = get(MP4_TAG)?;
-        let at = keywords.rfind(&format!("{METADATA_KEY}="))?;
-        Self::parse(&keywords[at + METADATA_KEY.len() + 1..])
+        [METADATA_KEY, LEGACY_METADATA_KEY]
+            .iter()
+            .find_map(|key| {
+                let at = keywords.rfind(&format!("{key}="))?;
+                Self::parse(&keywords[at + key.len() + 1..])
+            })
     }
 
     /// New `keywords` value for MP4: existing keywords are kept in front.
@@ -92,7 +114,7 @@ mod tests {
             version: "0.1.0".into(),
             profile: "movies".into(),
         };
-        assert_eq!(m.to_string(), "FNCOMPRESS=1;v=0.1.0;profile=movies");
+        assert_eq!(m.to_string(), "LUMAPRESS=1;v=0.1.0;profile=movies");
         assert_eq!(ProcessedMarker::parse(&m.to_value()), Some(m));
     }
 
@@ -110,15 +132,15 @@ mod tests {
         };
         let tags = |k: &str, v: &str| BTreeMap::from([(k.to_owned(), v.to_owned())]);
         assert_eq!(
-            ProcessedMarker::find(&tags("FNCOMPRESS", &m.to_value())),
+            ProcessedMarker::find(&tags("LUMAPRESS", &m.to_value())),
             Some(m.clone())
         );
         assert_eq!(
-            ProcessedMarker::find(&tags("fncompress", &m.to_value())),
+            ProcessedMarker::find(&tags("lumapress", &m.to_value())),
             Some(m.clone())
         );
         let kw = m.mp4_keywords(Some("anime, 2024"));
-        assert_eq!(kw, "anime, 2024 FNCOMPRESS=1;v=0.1.0;profile=tv");
+        assert_eq!(kw, "anime, 2024 LUMAPRESS=1;v=0.1.0;profile=tv");
         assert_eq!(
             ProcessedMarker::find(&tags("keywords", &kw)),
             Some(m.clone())
@@ -129,6 +151,39 @@ mod tests {
             ProcessedMarker::find(&tags("comment", &m.to_string())),
             None
         );
+    }
+
+    #[test]
+    fn reads_legacy_fncompress_markers() {
+        let m = ProcessedMarker {
+            version: "0.1.0".into(),
+            profile: "old".into(),
+        };
+        let tags = |k: &str, v: &str| BTreeMap::from([(k.to_owned(), v.to_owned())]);
+        for key in ["FNCOMPRESS", "fncompress"] {
+            assert_eq!(
+                ProcessedMarker::find(&tags(key, &m.to_value())),
+                Some(m.clone())
+            );
+        }
+        let kw = "anime FNCOMPRESS=1;v=0.1.0;profile=old";
+        assert_eq!(
+            ProcessedMarker::find(&tags("keywords", kw)),
+            Some(m.clone())
+        );
+        // The new marker wins when both are present.
+        let both = BTreeMap::from([
+            ("FNCOMPRESS".to_owned(), "1;v=0.0.1;profile=old".to_owned()),
+            ("LUMAPRESS".to_owned(), "1;v=0.2.0;profile=new".to_owned()),
+        ]);
+        assert_eq!(ProcessedMarker::find(&both).unwrap().profile, "new");
+
+        assert_eq!(strip_mp4_markers(kw), "anime ");
+        assert_eq!(
+            strip_mp4_markers("anime LUMAPRESS=1;v=0.1.0;profile=x"),
+            "anime "
+        );
+        assert_eq!(strip_mp4_markers("anime"), "anime");
     }
 
     #[test]

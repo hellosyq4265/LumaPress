@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use fncompress_core::{
+use lumapress_core::{
     encoder::Encoder,
     inspect,
     pipeline::{self, Candidate, Job, Outcome},
@@ -524,7 +524,7 @@ fn judge(
     src: &Path,
     c: &Candidate,
     bad: &Path,
-) -> fncompress_core::verify::Report {
+) -> lumapress_core::verify::Report {
     let prober = Prober::new(&tools.ffprobe);
     let src_info = prober.probe(src, ProbeDepth::Full, None).unwrap();
     let out = prober.probe(bad, ProbeDepth::Full, None).unwrap();
@@ -542,7 +542,7 @@ fn judge(
     pipeline::verify_against_plan(&src_info, &out, &c.plan, s, &i)
 }
 
-fn hard(report: &fncompress_core::verify::Report, check: &str) -> bool {
+fn hard(report: &lumapress_core::verify::Report, check: &str) -> bool {
     report
         .findings
         .iter()

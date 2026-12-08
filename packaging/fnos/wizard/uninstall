@@ -8,7 +8,7 @@
             },
             {
                 "type": "tips",
-                "helpText": "<b>不会删除</b>媒体目录里的内容：源片、已发布的成品、回收目录 <code>.fncompress-recycle</code> 和待确认成品（源片旁边的隐藏文件 <code>.*.fncompress-*</code>）都会留下。需要的话，卸载前先在「监控 → 待确认成品」和「设置与诊断 → 回收与记录」里处理。"
+                "helpText": "<b>不会删除</b>媒体目录里的内容：源片、已发布的成品、回收目录 <code>.lumapress-recycle</code> 和待确认成品（源片旁边的隐藏文件 <code>.*.lumapress-*</code>）都会留下。需要的话，卸载前先在「监控 → 待确认成品」和「设置与诊断 → 回收与记录」里处理。"
             }
         ]
     }

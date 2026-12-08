@@ -3,7 +3,7 @@
 // for it, not the volume roots (ADR 0012).
 import type { Listing } from '../api/types'
 
-export const AUTHORIZE_HINT = '没有可以读取的位置。请在 fnOS「应用设置 → 授权目录」里给 fncompress 授权视频所在的文件夹，再重新打开。'
+export const AUTHORIZE_HINT = '没有可以读取的位置。请在 fnOS「应用设置 → 授权目录」里给 LumaPress 授权视频所在的文件夹，再重新打开。'
 
 export type EmptyView = { kind: 'authorize'; text: string } | { kind: 'empty'; text: string }
 

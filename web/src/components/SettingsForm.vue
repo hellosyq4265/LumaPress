@@ -126,7 +126,7 @@ async function save() {
           <NFormItem label="回收目录">
             <NInput
               :value="form.global.recycle_dir ?? ''"
-              placeholder="留空：放在每个源片旁边的 .fncompress-recycle"
+              placeholder="留空：放在每个源片旁边的 .lumapress-recycle"
               @update:value="(v: string) => form && (form.global.recycle_dir = v)"
             />
           </NFormItem>

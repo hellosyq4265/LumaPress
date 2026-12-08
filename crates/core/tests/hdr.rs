@@ -5,7 +5,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use fncompress_core::{
+use lumapress_core::{
     encoder::Encoder,
     pipeline::{self, Candidate, Job, Outcome},
     probe::{ContentLight, DynamicRange, MediaInfo, ProbeDepth, Prober},

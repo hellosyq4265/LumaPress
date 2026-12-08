@@ -184,7 +184,7 @@ pub struct GlobalSettings {
     pub hw_decode: bool,
     /// Below this saving the candidate is "insufficient gain" (收益不足).
     pub min_savings_pct: f64,
-    /// `None`: `.fncompress-recycle` next to each source, which keeps the
+    /// `None`: `.lumapress-recycle` next to each source, which keeps the
     /// recycle on the source's filesystem.
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     pub recycle_dir: Option<PathBuf>,
