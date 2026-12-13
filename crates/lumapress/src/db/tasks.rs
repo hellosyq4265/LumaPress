@@ -509,6 +509,18 @@ impl Db {
         Ok(n == 1)
     }
 
+    /// Returns an interrupted running task (yield or shutdown) back to the
+    /// queue, clearing run-specific fields while keeping identity, snapshot,
+    /// and group linkage.
+    pub fn requeue_interrupted(&self, id: i64) -> Result<bool> {
+        let n = self.conn().execute(
+            "UPDATE tasks SET state = 'queued', observe = 0, started_at = NULL, \
+             recommendation = NULL WHERE id = ?1 AND state = 'running'",
+            [id],
+        )?;
+        Ok(n == 1)
+    }
+
     /// Every pending output, oldest first.
     pub fn pending_tasks(&self) -> Result<Vec<Task>> {
         let conn = self.conn();

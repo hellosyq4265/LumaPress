@@ -142,6 +142,46 @@ impl App {
             if self.db.profile(&s.default_profile)?.is_none() {
                 return Err(invalid(format!("默认方案 {} 不存在", s.default_profile)));
             }
+            let ap = &s.auto_pause;
+            if !(1..=60).contains(&ap.poll_secs) {
+                return Err(invalid("自动让路采样间隔应在 1–60 秒之间"));
+            }
+            if !(1..=20).contains(&ap.trigger_hits) {
+                return Err(invalid("自动让路触发次数应在 1–20 次之间"));
+            }
+            if !(10..=3600).contains(&ap.cooldown_secs) {
+                return Err(invalid("自动让路冷却时间应在 10–3600 秒之间"));
+            }
+            if ap.process_names.len() > 32 {
+                return Err(invalid("避让进程名最多 32 个"));
+            }
+            if ap.process_names.iter().any(|n| n.trim().is_empty() || n.trim().len() > 64) {
+                return Err(invalid("避让进程名不能为空且不超过 64 个字符"));
+            }
+            if ap.enabled && ap.process_names.is_empty() && !ap.cpu_enabled {
+                return Err(invalid("启用自动让路时至少需要一个避让进程名或开启外部 CPU 检测"));
+            }
+            if !(10..=100).contains(&ap.cpu_high_pct) || !(5..=95).contains(&ap.cpu_low_pct) {
+                return Err(invalid("外部 CPU 触发阈值应在 10–100%，恢复阈值应在 5–95%"));
+            }
+            if ap.cpu_low_pct >= ap.cpu_high_pct {
+                return Err(invalid("外部 CPU 恢复阈值必须低于触发阈值"));
+            }
+            if !(1..=20).contains(&ap.cpu_trigger_hits) {
+                return Err(invalid("外部 CPU 触发次数应在 1–20 次之间"));
+            }
+            if ap.max_auto_interrupts > 20 {
+                return Err(invalid("单任务最多自动中断次数不能超过 20"));
+            }
+            if !(10..=100).contains(&ap.protect_progress_pct) {
+                return Err(invalid("接近完成保护进度应在 10–100% 之间"));
+            }
+            if ap.allow_start_hour > 23 || ap.allow_end_hour > 23 {
+                return Err(invalid("允许运行时段的小时应在 0–23 之间"));
+            }
+            if ap.schedule_enabled && ap.allow_start_hour == ap.allow_end_hour {
+                return Err(invalid("启用按时段运行时，开始和结束小时不能相同"));
+            }
         }
         if let Some(g) = &u.global {
             self.db.set_global_settings(g)?;

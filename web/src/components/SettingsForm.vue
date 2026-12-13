@@ -29,6 +29,7 @@ const theme = useThemeVars()
 settings.use()
 
 const form = ref<SettingsForm | null>(null)
+const processNamesText = ref('')
 const saving = ref(false)
 /** The server's settings changed while the form had unsaved edits. */
 const changedElsewhere = ref(false)
@@ -41,6 +42,7 @@ watch(
     if (!s) return
     if (!form.value || !dirty.value) {
       form.value = toForm(s)
+      processNamesText.value = form.value.server.auto_pause.process_names.join(', ')
       changedElsewhere.value = false
     } else {
       changedElsewhere.value = true
@@ -50,8 +52,21 @@ watch(
 )
 
 function reset() {
-  if (settings.data.value) form.value = toForm(settings.data.value)
+  if (settings.data.value) {
+    form.value = toForm(settings.data.value)
+    processNamesText.value = form.value.server.auto_pause.process_names.join(', ')
+  }
   changedElsewhere.value = false
+}
+
+function updateProcessNames(v: string) {
+  processNamesText.value = v
+  if (form.value) {
+    form.value.server.auto_pause.process_names = v
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  }
 }
 
 async function save() {
@@ -61,6 +76,7 @@ async function save() {
     const saved = await api.putSettings(normalize(form.value))
     settings.data.value = saved
     form.value = toForm(saved)
+    processNamesText.value = form.value.server.auto_pause.process_names.join(', ')
     changedElsewhere.value = false
     message.success('设置已保存，新任务立即使用')
   } catch (e) {
@@ -213,6 +229,71 @@ async function save() {
           </NFormItem>
           <div class="hint">
             超时 = 片长 × 系数 + 30 分钟。评分 ffmpeg 用于样片推荐的 VMAF 评分（评分运行时）；dovi_tool 用于杜比视界片源的 RPU 提取和核对。启动时命令行或环境变量给出的工具路径会覆盖这里。
+          </div>
+        </div>
+      </NCard>
+
+      <NCard title="资源占用自动让路" size="small" class="card">
+        <div class="fields">
+          <NFormItem label="自动暂停">
+            <NCheckbox v-model:checked="form.server.auto_pause.enabled">
+              启用资源占用自动让路（检测到外部转码或高负载时自动暂停新任务）
+            </NCheckbox>
+          </NFormItem>
+          <template v-if="form.server.auto_pause.enabled">
+            <NFormItem label="避让进程名（逗号分隔）">
+              <NInput
+                :value="processNamesText"
+                placeholder="ffmpeg"
+                @update:value="updateProcessNames"
+              />
+            </NFormItem>
+            <NFormItem label="恢复冷却时间（秒）">
+              <NInputNumber v-model:value="form.server.auto_pause.cooldown_secs" :min="10" :max="3600" :precision="0" class="num" />
+            </NFormItem>
+            <NFormItem label="外部 CPU 负载">
+              <NCheckbox v-model:checked="form.server.auto_pause.cpu_enabled">
+                扣除本服务进程树后，外部 CPU 占用过高时自动暂停
+              </NCheckbox>
+            </NFormItem>
+            <template v-if="form.server.auto_pause.cpu_enabled">
+              <NFormItem label="CPU 触发阈值 / 恢复阈值（%）">
+                <NSpace :size="8">
+                  <NInputNumber v-model:value="form.server.auto_pause.cpu_high_pct" :min="10" :max="100" :precision="0" class="num" />
+                  <NInputNumber v-model:value="form.server.auto_pause.cpu_low_pct" :min="5" :max="95" :precision="0" class="num" />
+                </NSpace>
+              </NFormItem>
+            </template>
+            <NFormItem label="立即中断">
+              <NCheckbox v-model:checked="form.server.auto_pause.interrupt_running">
+                触发自动让路时同时中断正在运行的任务并放回队列
+              </NCheckbox>
+            </NFormItem>
+            <template v-if="form.server.auto_pause.interrupt_running">
+              <NFormItem label="单任务最多自动中断次数 / 完成保护（%）">
+                <NSpace :size="8">
+                  <NInputNumber v-model:value="form.server.auto_pause.max_auto_interrupts" :min="0" :max="20" :precision="0" class="num" />
+                  <NInputNumber v-model:value="form.server.auto_pause.protect_progress_pct" :min="10" :max="100" :precision="0" class="num" />
+                </NSpace>
+              </NFormItem>
+            </template>
+          </template>
+          <NFormItem label="按时段运行">
+            <NCheckbox v-model:checked="form.server.auto_pause.schedule_enabled">
+              仅在每日允许的时间段内调度新任务
+            </NCheckbox>
+          </NFormItem>
+          <template v-if="form.server.auto_pause.schedule_enabled">
+            <NFormItem label="允许运行时段（小时，0–23）">
+              <NSpace :size="8">
+                <NInputNumber v-model:value="form.server.auto_pause.allow_start_hour" :min="0" :max="23" :precision="0" class="num" />
+                <NInputNumber v-model:value="form.server.auto_pause.allow_end_hour" :min="0" :max="23" :precision="0" class="num" />
+              </NSpace>
+            </NFormItem>
+            <div class="hint">左闭右开，支持跨午夜；例如 23 至 7 表示仅在 23:00–07:00 启动新任务。</div>
+          </template>
+          <div class="hint">
+            会排除本服务自身的子进程（如编码、探测、评分），仅匹配外部同名进程（如飞牛影视实时转码拉起的 ffmpeg）。不建议开启「立即中断」，以免频繁看片导致长片反复重转。
           </div>
         </div>
       </NCard>

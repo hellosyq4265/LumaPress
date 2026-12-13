@@ -100,6 +100,7 @@ export const EVENT_NAMES = [
   'config_changed',
   'monitor_status',
   'space_status',
+  'queue_status',
 ] as const satisfies readonly ServerEvent['event'][]
 
 export interface ConnectOptions {

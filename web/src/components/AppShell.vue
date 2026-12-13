@@ -4,12 +4,13 @@
 // forms) is never rebuilt.
 import { computed, h, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NAlert, NBadge, NButton, NDrawer, NDrawerContent, NMenu, NScrollbar, useThemeVars, type MenuOption } from 'naive-ui'
+import { NAlert, NBadge, NButton, NDrawer, NDrawerContent, NDropdown, NMenu, NScrollbar, useDialog, useMessage, useThemeVars, type MenuOption } from 'naive-ui'
 import logoUrl from '../assets/logo.svg'
+import { api } from '../api/client'
 import { pages } from '../pages'
 import { taskShortageLine } from '../logic/space'
 import { countByView } from '../logic/tasks'
-import { space, startLive } from '../stores/live'
+import { applyQueueResponse, currentQueueSeq, queue, space, startLive } from '../stores/live'
 import { tasks } from '../stores/tasks'
 import { useIsMobile } from '../stores/ui'
 import ConnectionBadge from './ConnectionBadge.vue'
@@ -19,13 +20,88 @@ const route = useRoute()
 const router = useRouter()
 const mobile = useIsMobile()
 const theme = useThemeVars()
+const dialog = useDialog()
+const message = useMessage()
 const drawer = ref(false)
+const pausing = ref(false)
 
 onMounted(startLive)
 
 const counts = computed(() => countByView(tasks.values()))
+const manualPaused = computed(() => queue.value.reasons.includes('manual'))
 // Queued transcodes waiting for free space, shown on every page.
 const shortages = computed(() => space.value.shortages)
+
+const pauseOptions = [
+  { key: 'pause', label: '暂停新任务' },
+  { key: 'yield', label: '立即让路（中断当前任务）' },
+]
+
+const pauseReasonText = computed(() => {
+  const reasons = queue.value.reasons
+  const ab = queue.value.auto_busy
+  const parts: string[] = []
+  if (reasons.includes('manual')) parts.push('已手动暂停')
+  if (reasons.includes('scheduled')) parts.push('当前不在允许运行时段内')
+  if (reasons.includes('auto_busy')) {
+    const details: string[] = []
+    if (ab?.matched_processes?.length) {
+      details.push(`外部进程（${ab.matched_processes.join('、')}）`)
+    }
+    if (ab?.external_cpu_pct !== null && ab?.external_cpu_pct !== undefined) {
+      details.push(`外部 CPU 约 ${ab.external_cpu_pct}%`)
+    }
+    const base = details.length ? `检测到${details.join('，')}` : '检测到其他资源占用'
+    const cooling = ab?.cooling_until ? '（冷却等待恢复中）' : ''
+    const io =
+      ab?.io_pressure_avg10 !== null && ab?.io_pressure_avg10 !== undefined
+        ? `，IO 压力 ${ab.io_pressure_avg10.toFixed(1)}%`
+        : ''
+    parts.push(`${base}${cooling}${io}`)
+  }
+  const summary = parts.length ? parts.join('；') : '队列已暂停'
+  return `${summary}，新任务暂不启动；自动监控仍会继续入队。`
+})
+
+async function ignoreAutoPause() {
+  pausing.value = true
+  const seq = currentQueueSeq()
+  try {
+    const res = await api.ignoreAutoPause({ minutes: 30 })
+    applyQueueResponse(res, seq)
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : String(e))
+  } finally {
+    pausing.value = false
+  }
+}
+
+async function applyPause(paused: boolean, interrupt_running: boolean) {
+  pausing.value = true
+  const seq = currentQueueSeq()
+  try {
+    const res = await api.setQueuePause({ paused, interrupt_running })
+    applyQueueResponse(res, seq)
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : String(e))
+  } finally {
+    pausing.value = false
+  }
+}
+
+function onSelectPause(key: string) {
+  if (key === 'pause') {
+    void applyPause(true, false)
+    return
+  }
+  dialog.warning({
+    title: '立即让路？',
+    content: '将中断正在运行的任务并放回队列，恢复后从头开始。已进入发布阶段的任务会等待其完成。',
+    positiveText: '立即让路',
+    negativeText: '取消',
+    onPositiveClick: () => applyPause(true, true),
+  })
+}
 
 // Running/queued next to 任务, outputs awaiting a decision next to 监控.
 const badgeFor = (path: string): { n: number; type: 'info' | 'warning' } | null => {
@@ -66,7 +142,22 @@ function go(key: string) {
         <span>LumaPress</span>
       </div>
       <NMenu :options="menuOptions" :value="active" @update:value="go" />
-      <div class="sider-foot"><ConnectionBadge /></div>
+      <div class="sider-foot">
+        <div class="queue-ctrl">
+          <template v-if="manualPaused">
+            <NButton size="small" type="primary" :loading="pausing" @click="applyPause(false, false)">
+              恢复队列
+            </NButton>
+            <NButton size="small" secondary :loading="pausing" @click="onSelectPause('yield')">
+              立即让路
+            </NButton>
+          </template>
+          <NDropdown v-else trigger="click" :options="pauseOptions" @select="onSelectPause">
+            <NButton size="small" secondary :loading="pausing">暂停队列 ▾</NButton>
+          </NDropdown>
+        </div>
+        <ConnectionBadge />
+      </div>
     </aside>
     <div class="main">
       <header
@@ -76,12 +167,57 @@ function go(key: string) {
       >
         <NButton quaternary size="small" aria-label="菜单" @click="drawer = true">☰</NButton>
         <span class="mobile-title">{{ title }}</span>
+        <template v-if="manualPaused">
+          <NButton size="tiny" type="primary" :loading="pausing" @click="applyPause(false, false)">
+            恢复
+          </NButton>
+          <NButton size="tiny" secondary :loading="pausing" @click="onSelectPause('yield')">
+            让路
+          </NButton>
+        </template>
+        <NDropdown v-else trigger="click" :options="pauseOptions" @select="onSelectPause">
+          <NButton size="tiny" secondary :loading="pausing">暂停</NButton>
+        </NDropdown>
         <ConnectionBadge />
       </header>
       <NScrollbar class="scroll">
         <main class="content" :class="{ phone: mobile }">
           <h2 v-if="!mobile" class="page-title">{{ title }}</h2>
-          <NAlert v-if="shortages.length" type="warning" title="存储空间不足，部分转码任务在排队等待" class="space-alert">
+          <NAlert v-if="queue.paused" type="warning" title="队列已暂停" class="space-alert">
+            <div>{{ pauseReasonText }}</div>
+            <div v-if="queue.auto_busy?.detector_error" class="pause-err">
+              资源检测异常：{{ queue.auto_busy.detector_error }}
+            </div>
+            <div v-if="queue.reasons.includes('manual') || queue.reasons.includes('auto_busy')" class="pause-actions">
+              <NButton
+                v-if="queue.reasons.includes('manual')"
+                size="tiny"
+                type="primary"
+                :loading="pausing"
+                @click="applyPause(false, false)"
+              >
+                恢复队列
+              </NButton>
+              <NButton
+                v-if="queue.reasons.includes('auto_busy')"
+                size="tiny"
+                secondary
+                :loading="pausing"
+                @click="ignoreAutoPause"
+              >
+                临时忽略 30 分钟
+              </NButton>
+            </div>
+          </NAlert>
+          <NAlert
+            v-else-if="queue.auto_busy?.detector_error"
+            type="warning"
+            title="自动让路检测异常"
+            class="space-alert"
+          >
+            {{ queue.auto_busy.detector_error }}
+          </NAlert>
+          <NAlert v-else-if="shortages.length" type="warning" title="存储空间不足，部分转码任务在排队等待" class="space-alert">
             <div v-for="s in shortages" :key="s.volume">{{ taskShortageLine(s) }}</div>
             <div class="space-hint">
               每个文件按源片大小计算最坏情况，并留出设置中的保留空间。释放空间（如清空回收站、处理待确认的成品）后会自动继续。
@@ -137,6 +273,24 @@ function go(key: string) {
 .sider-foot {
   margin-top: auto;
   padding: 12px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.queue-ctrl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pause-actions {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+}
+.pause-err {
+  margin-top: 4px;
+  font-size: 12px;
+  opacity: 0.85;
 }
 .main {
   flex: 1;

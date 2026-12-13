@@ -95,8 +95,12 @@ describe('connectEvents', () => {
     expect(t.states).toEqual(['connecting', 'open'])
     expect(t.resyncs()).toBe(1)
     s.emit('task_deleted', { event: 'task_deleted', id: 4 })
+    s.emit('queue_status', { event: 'queue_status', status: { paused: true, reasons: ['manual'] } })
     s.emit('task_progress', 'not json')
-    expect(t.events).toEqual([{ event: 'task_deleted', id: 4 }])
+    expect(t.events).toEqual([
+      { event: 'task_deleted', id: 4 },
+      { event: 'queue_status', status: { paused: true, reasons: ['manual'] } },
+    ])
     s.emit('lagged', { missed: 3 })
     expect(t.resyncs()).toBe(2)
   })

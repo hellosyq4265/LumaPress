@@ -37,6 +37,23 @@ const server: ServerSettings = {
   observe_first_n: 20,
   default_profile: 'default',
   min_free_gib: 10,
+  auto_pause: {
+    enabled: false,
+    process_names: ['ffmpeg'],
+    poll_secs: 3,
+    trigger_hits: 2,
+    cooldown_secs: 90,
+    interrupt_running: false,
+    cpu_enabled: false,
+    cpu_high_pct: 75,
+    cpu_low_pct: 50,
+    cpu_trigger_hits: 4,
+    max_auto_interrupts: 2,
+    protect_progress_pct: 75,
+    schedule_enabled: false,
+    allow_start_hour: 0,
+    allow_end_hour: 7,
+  },
 }
 
 describe('settings form', () => {

@@ -649,3 +649,124 @@ async fn system_reports_dovi_tool() {
         .as_str()
         .is_some_and(|v| v.starts_with('2')));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queue_pause_persists_emits_event_and_does_not_bump_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(None, dir.path()).await;
+    let r = s.router();
+    let mut events = subscribe(&r).await;
+    let ver_before = *s.app.config_version.borrow();
+
+    let (status, sys) = call(&r, "GET", "/api/system", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sys["queue"], json!({ "paused": false, "reasons": [] }));
+
+    // Pause the queue (idempotent).
+    let (status, q) = call(
+        &r,
+        "PUT",
+        "/api/queue/pause",
+        Some(json!({ "paused": true, "interrupt_running": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{q}");
+    assert_eq!(q, json!({ "paused": true, "reasons": ["manual"] }));
+    assert_eq!(*s.app.config_version.borrow(), ver_before);
+
+    // Repeating the same pause is idempotent.
+    let (status, q2) = call(
+        &r,
+        "PUT",
+        "/api/queue/pause",
+        Some(json!({ "paused": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{q2}");
+    assert_eq!(q2, q);
+
+    // Event stream receives queue_status.
+    let mut got = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some((name, data))) =
+            tokio::time::timeout(Duration::from_secs(1), events.recv()).await
+        {
+            if name == "queue_status" {
+                assert_eq!(data["status"], json!({ "paused": true, "reasons": ["manual"] }));
+                got = true;
+                break;
+            }
+        }
+    }
+    assert!(got, "expected queue_status SSE event");
+
+    // Restarting the server preserves the manual pause.
+    s.stop().await;
+    let s2 = server(None, dir.path()).await;
+    let r2 = s2.router();
+    let (_, sys2) = call(&r2, "GET", "/api/system", None).await;
+    assert_eq!(sys2["queue"], json!({ "paused": true, "reasons": ["manual"] }));
+
+    // Resume clears the manual pause.
+    let (status, q3) = call(
+        &r2,
+        "PUT",
+        "/api/queue/pause",
+        Some(json!({ "paused": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{q3}");
+    assert_eq!(q3, json!({ "paused": false, "reasons": [] }));
+
+    // Auto-pause settings validation and temporary ignore endpoint.
+    let mut settings = call(&r2, "GET", "/api/settings", None).await.1;
+    settings["server"]["auto_pause"]["enabled"] = json!(true);
+    settings["server"]["auto_pause"]["process_names"] = json!([]);
+    let (status, bad) = call(&r2, "PUT", "/api/settings", Some(settings)).await;
+    assert_eq!(
+        (status, bad["error"]["code"].clone()),
+        (StatusCode::BAD_REQUEST, json!("invalid_settings"))
+    );
+
+    let mut bad_cpu = call(&r2, "GET", "/api/settings", None).await.1;
+    bad_cpu["server"]["auto_pause"]["cpu_low_pct"] = json!(80);
+    bad_cpu["server"]["auto_pause"]["cpu_high_pct"] = json!(75);
+    let (status, bad2) = call(&r2, "PUT", "/api/settings", Some(bad_cpu)).await;
+    assert_eq!(
+        (status, bad2["error"]["code"].clone()),
+        (StatusCode::BAD_REQUEST, json!("invalid_settings"))
+    );
+
+    let mut bad_sched = call(&r2, "GET", "/api/settings", None).await.1;
+    bad_sched["server"]["auto_pause"]["schedule_enabled"] = json!(true);
+    bad_sched["server"]["auto_pause"]["allow_start_hour"] = json!(5);
+    bad_sched["server"]["auto_pause"]["allow_end_hour"] = json!(5);
+    let (status, bad3) = call(&r2, "PUT", "/api/settings", Some(bad_sched)).await;
+    assert_eq!(
+        (status, bad3["error"]["code"].clone()),
+        (StatusCode::BAD_REQUEST, json!("invalid_settings"))
+    );
+
+    let (status, ignored) = call(
+        &r2,
+        "POST",
+        "/api/queue/ignore-auto",
+        Some(json!({ "minutes": 30 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ignored}");
+    assert_eq!(ignored["paused"], json!(false));
+    assert!(ignored["auto_busy"]["ignored_until"].is_number());
+
+    let (status, cleared) = call(
+        &r2,
+        "POST",
+        "/api/queue/ignore-auto",
+        Some(json!({ "minutes": 0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert!(cleared["auto_busy"].is_null());
+    s2.stop().await;
+}

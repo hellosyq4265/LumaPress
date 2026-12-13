@@ -246,6 +246,12 @@ pub fn transcode_file(
     if !job.publish {
         return Ok(Outcome::Verified { candidate });
     }
+    if job.cancel.is_some_and(|c| c.is_cancelled()) {
+        let _ = std::fs::remove_file(&candidate.path);
+        return Err(PipelineError::Encode(crate::tool::ToolError::Cancelled {
+            program: "publish".into(),
+        }));
+    }
     publish_candidate(candidate, snapshot)
 }
 

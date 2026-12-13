@@ -14,14 +14,17 @@ import {
   outcomeSummary,
   progressView,
 } from '../logic/format'
-import { space } from '../stores/live'
+import { queue, space } from '../stores/live'
 import TaskActions from './TaskActions.vue'
 
 const props = defineProps<{ task: Task; mobile?: boolean }>()
 const emit = defineEmits<{ open: [id: number]; batch: [id: number] }>()
 
 const t = computed(() => props.task)
-const waitingForSpace = computed(() => t.value.state === 'queued' && space.value.waiting_tasks.includes(t.value.id))
+const queuePaused = computed(() => t.value.state === 'queued' && queue.value.paused)
+const waitingForSpace = computed(
+  () => t.value.state === 'queued' && !queue.value.paused && space.value.waiting_tasks.includes(t.value.id),
+)
 const progress = computed(() => progressView(t.value.progress))
 // A 小组's recommendation (ADR 0015) is titled by its directory and picture.
 const title = computed(() => {
@@ -39,7 +42,8 @@ const encoder = computed(() => ENCODER_LABEL[t.value.snapshot.profile?.encoder] 
   <NCard size="small" hoverable class="task-card" @click="emit('open', t.id)">
     <div class="row">
       <div class="name" :title="t.path">{{ title }}</div>
-      <NTag v-if="waitingForSpace" size="small" type="warning" :bordered="false">等待存储空间</NTag>
+      <NTag v-if="queuePaused" size="small" type="warning" :bordered="false">队列已暂停</NTag>
+      <NTag v-else-if="waitingForSpace" size="small" type="warning" :bordered="false">等待存储空间</NTag>
       <NTag size="small" :type="STATE_TAG[t.state]" :bordered="false">{{ STATE_LABEL[t.state] }}</NTag>
     </div>
     <div class="meta">

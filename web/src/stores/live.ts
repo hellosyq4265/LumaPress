@@ -3,16 +3,31 @@
 // queued transcodes wait for free space to `space`.
 import { onUnmounted, ref, shallowRef } from 'vue'
 import { api } from '../api/client'
-import type { MonitorStatus, ScanProgress, SpaceStatus } from '../api/types'
+import type { MonitorStatus, QueueStatus, ScanProgress, SpaceStatus } from '../api/types'
 import { connectEvents, type ConnectionState } from '../logic/events'
 import { pollTasks, reloadTasks, taskEvent } from './tasks'
 
 export const connection = ref<ConnectionState>('connecting')
 export const space = shallowRef<SpaceStatus>({ shortages: [], waiting_tasks: [] })
+export const queue = shallowRef<QueueStatus>({ paused: false, reasons: [] })
+let queueSeq = 0
 
-async function reloadSpace() {
+export function currentQueueSeq(): number {
+  return queueSeq
+}
+
+export function applyQueueResponse(status: QueueStatus, seq: number): void {
+  if (seq === queueSeq) {
+    queue.value = status
+  }
+}
+
+async function reloadSystem() {
+  const seq = queueSeq
   try {
-    space.value = (await api.system()).space
+    const sys = await api.system()
+    space.value = sys.space
+    applyQueueResponse(sys.queue, seq)
   } catch {
     // The next event or reconnect brings it.
   }
@@ -34,21 +49,25 @@ export function startLive(): void {
       if (e.event === 'config_changed') configListeners.forEach((f) => f(e.section))
       else if (e.event === 'monitor_status') monitorListeners.forEach((f) => f(e.status))
       else if (e.event === 'space_status') space.value = e.status
+      else if (e.event === 'queue_status') {
+        queueSeq++
+        queue.value = e.status
+      }
       else if (e.event === 'scan_progress') scanListeners.forEach((f) => f(e))
       else taskEvent(e)
     },
     resync() {
       void reloadTasks()
-      void reloadSpace()
+      void reloadSystem()
       resyncListeners.forEach((f) => f())
     },
     state(s) {
       connection.value = s
     },
-    // Only what changes without the user: tasks, free space, monitor status.
+    // Only what changes without the user: tasks, free space, queue pause, monitor status.
     poll() {
       void pollTasks()
-      void reloadSpace()
+      void reloadSystem()
       pollListeners.forEach((f) => f())
     },
   })

@@ -11,6 +11,7 @@ const GLOBAL_KEY: &str = "global_settings";
 const SERVER_KEY: &str = "server_settings";
 const OBSERVED_KEY: &str = "observed_count";
 const RISK_ACK_KEY: &str = "risk_acknowledged";
+const MANUAL_PAUSE_KEY: &str = "queue_manual_paused";
 
 fn row_to_profile(r: &Row) -> Result<SavedProfile> {
     Ok(SavedProfile {
@@ -115,6 +116,25 @@ impl Db {
 
     pub fn set_risk_acknowledged(&self, version: &str) -> Result<()> {
         self.kv_set(RISK_ACK_KEY, &version)
+    }
+
+    /// Whether the user manually paused the queue (persisted across restarts).
+    pub fn manual_paused(&self) -> Result<bool> {
+        self.kv_get(MANUAL_PAUSE_KEY)
+    }
+
+    pub fn set_manual_paused(&self, paused: bool) -> Result<()> {
+        self.kv_set(MANUAL_PAUSE_KEY, &paused)
+    }
+
+    /// Current local hour (0-23) using SQLite's `localtime` modifier.
+    pub fn local_hour(&self) -> Result<u8> {
+        let hour: i64 = self.conn().query_row(
+            "SELECT CAST(strftime('%H', 'now', 'localtime') AS INTEGER)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(hour.clamp(0, 23) as u8)
     }
 
     pub fn profiles(&self) -> Result<Vec<SavedProfile>> {

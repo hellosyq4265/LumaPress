@@ -8,6 +8,7 @@ use utoipa::ToSchema;
 use crate::{
     model::{Task, TaskProgress},
     monitor::MonitorStatus,
+    pause::QueueStatus,
     space::SpaceStatus,
 };
 
@@ -47,6 +48,10 @@ pub enum Event {
     SpaceStatus {
         status: SpaceStatus,
     },
+    /// Queue pause state changed (manual pause or automatic yield).
+    QueueStatus {
+        status: QueueStatus,
+    },
 }
 
 impl Event {
@@ -62,6 +67,7 @@ impl Event {
             Event::ConfigChanged { .. } => "config_changed",
             Event::MonitorStatus { .. } => "monitor_status",
             Event::SpaceStatus { .. } => "space_status",
+            Event::QueueStatus { .. } => "queue_status",
         }
     }
 }

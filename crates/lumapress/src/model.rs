@@ -289,6 +289,67 @@ pub struct ServerSettings {
     /// pauses on that volume, rather than go below it (counting every
     /// file at its full source size). GiB.
     pub min_free_gib: u32,
+    /// Automatic queue pause when external workloads (e.g. live transcoding)
+    /// are detected.
+    #[serde(default)]
+    pub auto_pause: AutoPausePolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutoPausePolicy {
+    pub enabled: bool,
+    /// Process names (case-insensitive exact match on `comm` or executable
+    /// basename) outside our own process tree that trigger auto-pause.
+    pub process_names: Vec<String>,
+    /// Sampling interval, seconds.
+    pub poll_secs: u32,
+    /// Consecutive busy samples required before pausing.
+    pub trigger_hits: u32,
+    /// Cooldown seconds after external processes disappear before resuming.
+    pub cooldown_secs: u32,
+    /// Also cancel and requeue running tasks when auto-pause triggers.
+    pub interrupt_running: bool,
+    /// Also detect external CPU usage (subtracting our own process tree).
+    pub cpu_enabled: bool,
+    /// External CPU percentage to mark busy.
+    pub cpu_high_pct: u8,
+    /// External CPU percentage below which cooldown can start.
+    pub cpu_low_pct: u8,
+    /// Consecutive busy CPU samples required before pausing.
+    pub cpu_trigger_hits: u32,
+    /// Maximum automatic yield interruptions per task (0 disables interrupting).
+    pub max_auto_interrupts: u32,
+    /// Tasks at or above this completion percentage are not auto-interrupted.
+    pub protect_progress_pct: u8,
+    /// Restrict scheduling to a daily local-time window.
+    pub schedule_enabled: bool,
+    /// Inclusive start hour (0-23) of the allowed window.
+    pub allow_start_hour: u8,
+    /// Exclusive end hour (0-23) of the allowed window (supports wrap-around).
+    pub allow_end_hour: u8,
+}
+
+impl Default for AutoPausePolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            process_names: vec!["ffmpeg".into()],
+            poll_secs: 3,
+            trigger_hits: 2,
+            cooldown_secs: 90,
+            interrupt_running: false,
+            cpu_enabled: false,
+            cpu_high_pct: 75,
+            cpu_low_pct: 50,
+            cpu_trigger_hits: 4,
+            max_auto_interrupts: 2,
+            protect_progress_pct: 75,
+            schedule_enabled: false,
+            allow_start_hour: 0,
+            allow_end_hour: 7,
+        }
+    }
 }
 
 impl Default for ServerSettings {
@@ -302,6 +363,7 @@ impl Default for ServerSettings {
             observe_first_n: 20,
             default_profile: "default".into(),
             min_free_gib: 10,
+            auto_pause: AutoPausePolicy::default(),
         }
     }
 }

@@ -39,6 +39,7 @@ use crate::{
         Attempt, AttemptKind, NewGroup, NewTask, RecommendChoice, SavedProfile, Task, TaskKind,
         TaskSource, TaskState,
     },
+    pause::{PauseReason, QueueStatus},
     scan::{self, Excludes, ScreenOptions, SkippedFile},
     scheduler::{self, Scheduler},
     space::{self, Gate, SpaceGate, VolumeEstimate},
@@ -52,6 +53,8 @@ pub struct App {
     pub encoders: Vec<EncoderProbe>,
     /// Status and on-demand scans of the directory monitor.
     pub monitor: crate::monitor::MonitorHandle,
+    /// Temporary-ignore control and wake handle for the resource watcher.
+    pub resource: crate::resource::ResourceHandle,
     /// Bumped on every configuration change; the monitor watches it.
     pub config_version: tokio::sync::watch::Sender<u64>,
     /// Tasks whose pending output is being released or discarded right now.
@@ -59,6 +62,32 @@ pub struct App {
     /// Last successful check of the scoring FFmpeg.
     scorer: Mutex<Option<ScorerStatus>>,
     dovi: Mutex<Option<DoviStatus>>,
+    /// Serializes manual pause persistence and scheduler gate updates.
+    pause_lock: Mutex<()>,
+}
+
+impl App {
+    /// Persists the manual pause flag and updates the scheduler's pause gate
+    /// without bumping `config_version` (pausing must not trigger a monitor
+    /// rescan).
+    pub fn set_manual_pause(
+        &self,
+        paused: bool,
+        interrupt_running: bool,
+    ) -> AppResult<QueueStatus> {
+        let _guard = self.pause_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.db.set_manual_paused(paused)?;
+        Ok(self
+            .scheduler
+            .set_pause(PauseReason::Manual, paused, interrupt_running))
+    }
+
+    /// Temporarily ignores automatic resource-busy pauses for `minutes`
+    /// (`0` clears an active ignore).
+    pub fn ignore_auto_pause(&self, minutes: u32) -> AppResult<QueueStatus> {
+        let clamped = minutes.min(1440);
+        Ok(self.resource.apply_ignore(clamped, &self.scheduler))
+    }
 }
 
 /// Whether 样片推荐 can score: the scoring FFmpeg runs and has libvmaf.
@@ -230,10 +259,12 @@ impl App {
             scheduler,
             encoders,
             monitor: Default::default(),
+            resource: Default::default(),
             config_version: tokio::sync::watch::Sender::new(0),
             closing: Mutex::new(HashSet::new()),
             scorer: Mutex::new(None),
             dovi: Mutex::new(None),
+            pause_lock: Mutex::new(()),
         }
     }
 
@@ -825,6 +856,7 @@ impl App {
             _ => TaskState::Queued,
         };
         if self.db.transition(id, from, TaskState::Cancelled)? {
+            self.scheduler.forget_task(id);
             if task.group.is_some() {
                 for t in self.db.settle_group(id, None, TaskState::Cancelled, None)? {
                     self.events.task_updated(&t);
@@ -835,6 +867,18 @@ impl App {
             return Ok(task);
         }
         if self.scheduler.cancel_running(id) {
+            return Ok(task);
+        }
+        // A yielding worker may have just requeued the task into `queued`.
+        if self.db.transition(id, TaskState::Queued, TaskState::Cancelled)? {
+            self.scheduler.forget_task(id);
+            if task.group.is_some() {
+                for t in self.db.settle_group(id, None, TaskState::Cancelled, None)? {
+                    self.events.task_updated(&t);
+                }
+            }
+            let task = self.task(id)?;
+            self.events.task_updated(&task);
             return Ok(task);
         }
         Err(AppError::conflict(
@@ -1043,6 +1087,7 @@ impl App {
                 format!("任务 #{id} 处于 {:?}，不能删除", task.state),
             ));
         }
+        self.scheduler.forget_task(id);
         self.events.send(Event::TaskDeleted { id });
         Ok(())
     }
@@ -1122,6 +1167,25 @@ fn remove_candidate(task: &Task) -> AppResult<()> {
         .candidate
         .as_ref()
         .expect("pending task has a candidate");
+    match FileIdentity::of(&candidate.path) {
+        Ok(actual) if actual != candidate.identity => {
+            return Err(AppError::conflict(
+                "candidate_changed",
+                format!(
+                    "待确认成品 {} 已被其他文件替换，已拒绝删除",
+                    candidate.path.display()
+                ),
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(AppError::internal(format!(
+                "检查成品 {} 失败：{e}",
+                candidate.path.display()
+            )))
+        }
+    }
     match std::fs::remove_file(&candidate.path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

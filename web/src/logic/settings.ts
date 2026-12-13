@@ -32,6 +32,11 @@ export function normalize(form: SettingsForm): SettingsForm {
   f.global.dovi_tool = dovi ? dovi : null
   f.global.ffmpeg = f.global.ffmpeg.trim()
   f.global.ffprobe = f.global.ffprobe.trim()
+  if (f.server.auto_pause) {
+    f.server.auto_pause.process_names = f.server.auto_pause.process_names
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0)
+  }
   return sortKeys(f)
 }
 

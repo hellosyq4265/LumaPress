@@ -486,11 +486,17 @@ impl SampleMetadata {
 }
 
 /// Removes the scratch directory however the job ends.
-struct Workdir<'a>(&'a Path);
+struct Workdir {
+    run_dir: std::path::PathBuf,
+    parent_if_created: Option<std::path::PathBuf>,
+}
 
-impl Drop for Workdir<'_> {
+impl Drop for Workdir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(self.0);
+        let _ = fs::remove_dir_all(&self.run_dir);
+        if let Some(parent) = &self.parent_if_created {
+            let _ = fs::remove_dir(parent);
+        }
     }
 }
 
@@ -544,8 +550,21 @@ pub fn run(
         })?;
     }
 
+    let created_parent = !job.workdir.exists();
     fs::create_dir_all(job.workdir)?;
-    let _cleanup = Workdir(job.workdir);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let workdir = job.workdir.join(format!("run-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&workdir)?;
+    let _cleanup = Workdir {
+        run_dir: workdir.clone(),
+        parent_if_created: created_parent.then(|| job.workdir.to_path_buf()),
+    };
+    let run_job = RecommendJob {
+        workdir: &workdir,
+        ..*job
+    };
 
     let mut progress = RecommendProgress {
         stage: RecommendStage::Analyzing,
@@ -558,7 +577,7 @@ pub fn run(
         percent: 0.0,
     };
     on_progress(progress);
-    let prepared = samples::prepare(prober, job, &info, &plan, |stage, done, total| {
+    let prepared = samples::prepare(prober, &run_job, &info, &plan, |stage, done, total| {
         progress.stage = stage;
         progress.samples = total;
         progress.sample = if stage == RecommendStage::Sampling {
@@ -606,7 +625,7 @@ pub fn run(
                 .dynamic_range
                 .dolby_vision()
                 .expect("a Dolby Vision plan");
-            let rpu = job.workdir.join(format!("sample-{i}.rpu"));
+            let rpu = workdir.join(format!("sample-{i}.rpu"));
             dovi_tool
                 .extract(
                     &snapshot.global.ffmpeg,
@@ -625,7 +644,7 @@ pub fn run(
                 &snapshot.global.ffmpeg,
                 &p.file,
                 p.stream,
-                &job.workdir.join(format!("sample-{i}-sei.mkv")),
+                &workdir.join(format!("sample-{i}-sei.mkv")),
                 timeout,
                 job.cancel,
             )
@@ -729,7 +748,7 @@ pub fn run(
                 progress.percent = pct(0.0);
                 on_progress(progress);
 
-                let out = job.workdir.join(format!("trial-p{pi}-q{q}-s{i}.mkv"));
+                let out = workdir.join(format!("trial-p{pi}-q{q}-s{i}.mkv"));
                 let _ = fs::remove_file(&out);
                 let cmd =
                     command::build_trial(&info, &plan, &trial_snapshot, &p.file, p.stream, &out);
@@ -752,7 +771,7 @@ pub fn run(
                 };
                 let out = match metadata {
                     Some(metadata) => {
-                        let with = job.workdir.join(format!("trial-p{pi}-q{q}-s{i}-meta.mkv"));
+                        let with = workdir.join(format!("trial-p{pi}-q{q}-s{i}-meta.mkv"));
                         dovi::mkv::inject_frames(&out, &metadata, &with).map_err(|e| {
                             RecommendError::Score(format!(
                                 "给样片 {} 的试编码注入 HDR 元数据失败：{e}",
@@ -780,7 +799,7 @@ pub fn run(
                     p.stream,
                     &out,
                     &spec,
-                    job.workdir,
+                    &workdir,
                     command::encode_timeout(snapshot, Some(p.sample.duration_s)),
                     job.cancel,
                 )?;

@@ -13,6 +13,8 @@ pub mod group;
 pub mod janitor;
 pub mod model;
 pub mod monitor;
+pub mod pause;
+pub mod resource;
 pub mod scan;
 pub mod scheduler;
 pub mod server;

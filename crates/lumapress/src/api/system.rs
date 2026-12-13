@@ -17,6 +17,7 @@ use crate::{
     db::TaskFilter,
     error::{AppError, AppResult},
     model::Attempt,
+    pause::QueueStatus,
     space::SpaceStatus,
 };
 
@@ -24,6 +25,8 @@ pub fn routes() -> OpenApiRouter<ApiState> {
     OpenApiRouter::new()
         .routes(routes!(health))
         .routes(routes!(system))
+        .routes(routes!(set_queue_pause))
+        .routes(routes!(ignore_auto_pause))
         .routes(routes!(list_attempts))
         .routes(routes!(delete_attempt))
         .routes(routes!(list_recycle))
@@ -54,6 +57,8 @@ struct System {
     running_tasks: Vec<i64>,
     /// Queued transcodes waiting for free space.
     space: SpaceStatus,
+    /// Queue pause state and active pause reasons.
+    queue: QueueStatus,
 }
 
 #[utoipa::path(get, path = "/api/system", tag = "system",
@@ -68,7 +73,47 @@ async fn system(State(state): State<ApiState>) -> AppResult<Json<System>> {
         dovi,
         running_tasks: state.app.scheduler.running_ids(),
         space: state.app.scheduler.space_status(),
+        queue: state.app.scheduler.queue_status(),
     }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct QueuePauseRequest {
+    paused: bool,
+    #[serde(default)]
+    interrupt_running: bool,
+}
+
+/// 暂停或恢复调度队列；可选择是否立即中断正在运行的任务并放回队列。
+#[utoipa::path(put, path = "/api/queue/pause", tag = "system",
+    request_body = QueuePauseRequest,
+    responses((status = 200, body = QueueStatus), (status = 500, body = ErrorBody)))]
+async fn set_queue_pause(
+    State(state): State<ApiState>,
+    Json(body): Json<QueuePauseRequest>,
+) -> AppResult<Json<QueueStatus>> {
+    let status = blocking(&state, move |app| {
+        app.set_manual_pause(body.paused, body.interrupt_running)
+    })
+    .await?;
+    Ok(Json(status))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct IgnoreAutoPauseRequest {
+    minutes: u32,
+}
+
+/// 临时忽略自动资源让路（`minutes` 为 0 时立即清除忽略）。
+#[utoipa::path(post, path = "/api/queue/ignore-auto", tag = "system",
+    request_body = IgnoreAutoPauseRequest,
+    responses((status = 200, body = QueueStatus), (status = 500, body = ErrorBody)))]
+async fn ignore_auto_pause(
+    State(state): State<ApiState>,
+    Json(body): Json<IgnoreAutoPauseRequest>,
+) -> AppResult<Json<QueueStatus>> {
+    let status = blocking(&state, move |app| app.ignore_auto_pause(body.minutes)).await?;
+    Ok(Json(status))
 }
 
 #[derive(Debug, Deserialize, IntoParams)]

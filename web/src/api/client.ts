@@ -78,6 +78,8 @@ export const api = {
   emptyRecycle: () => post<{ removed: unknown[] }>('api/recycle/empty'),
   verifyStats: () => get<T.VerifyStats>('api/verify-stats'),
   system: () => get<T.System>('api/system'),
+  setQueuePause: (body: T.QueuePauseRequest) => put<T.QueueStatus>('api/queue/pause', body),
+  ignoreAutoPause: (body: T.IgnoreAutoPauseRequest) => post<T.QueueStatus>('api/queue/ignore-auto', body),
   /** Directory listing for path pickers; the volumes without a path. */
   fs: (path?: string) => get<T.Listing>(`api/fs${query({ path })}`),
 }

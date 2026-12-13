@@ -7,7 +7,7 @@
       "name": "LicenseRef-PolyForm-Noncommercial-1.0.0",
       "identifier": "LicenseRef-PolyForm-Noncommercial-1.0.0"
     },
-    "version": "0.2.0"
+    "version": "0.2.1"
   },
   "paths": {
     "/api/attempts": {
@@ -552,6 +552,84 @@
           },
           "409": {
             "description": "默认方案或有监控目录在用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/queue/ignore-auto": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "临时忽略自动资源让路（`minutes` 为 0 时立即清除忽略）。",
+        "operationId": "ignore_auto_pause",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IgnoreAutoPauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueStatus"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/queue/pause": {
+      "put": {
+        "tags": [
+          "system"
+        ],
+        "summary": "暂停或恢复调度队列；可选择是否立即中断正在运行的任务并放回队列。",
+        "operationId": "set_queue_pause",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueuePauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueStatus"
+                }
+              }
+            }
+          },
+          "500": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1451,6 +1529,60 @@
           }
         }
       },
+      "AutoBusyStatus": {
+        "type": "object",
+        "description": "Details of automatic resource-busy detection when active, cooling,\ntemporarily ignored, or reporting a detector error.",
+        "required": [
+          "matched_processes"
+        ],
+        "properties": {
+          "cooling_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds when cooldown ends (`None` unless cooling)."
+          },
+          "detector_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "external_cpu_pct": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Quantized external CPU usage percentage (excluding our own process tree).",
+            "minimum": 0
+          },
+          "ignored_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds until which auto-pause is temporarily ignored."
+          },
+          "io_pressure_avg10": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Linux PSI `some avg10` IO pressure percentage (diagnostic only)."
+          },
+          "matched_processes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "AutoMethod": {
         "type": "string",
         "description": "How auto samples are picked from the source.",
@@ -1458,6 +1590,111 @@
           "bitrate",
           "scene"
         ]
+      },
+      "AutoPausePolicy": {
+        "type": "object",
+        "properties": {
+          "allow_end_hour": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Exclusive end hour (0-23) of the allowed window (supports wrap-around).",
+            "default": 7,
+            "minimum": 0
+          },
+          "allow_start_hour": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Inclusive start hour (0-23) of the allowed window.",
+            "default": 0,
+            "minimum": 0
+          },
+          "cooldown_secs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Cooldown seconds after external processes disappear before resuming.",
+            "default": 90,
+            "minimum": 0
+          },
+          "cpu_enabled": {
+            "type": "boolean",
+            "description": "Also detect external CPU usage (subtracting our own process tree).",
+            "default": false
+          },
+          "cpu_high_pct": {
+            "type": "integer",
+            "format": "int32",
+            "description": "External CPU percentage to mark busy.",
+            "default": 75,
+            "minimum": 0
+          },
+          "cpu_low_pct": {
+            "type": "integer",
+            "format": "int32",
+            "description": "External CPU percentage below which cooldown can start.",
+            "default": 50,
+            "minimum": 0
+          },
+          "cpu_trigger_hits": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Consecutive busy CPU samples required before pausing.",
+            "default": 4,
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "interrupt_running": {
+            "type": "boolean",
+            "description": "Also cancel and requeue running tasks when auto-pause triggers.",
+            "default": false
+          },
+          "max_auto_interrupts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Maximum automatic yield interruptions per task (0 disables interrupting).",
+            "default": 2,
+            "minimum": 0
+          },
+          "poll_secs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Sampling interval, seconds.",
+            "default": 3,
+            "minimum": 0
+          },
+          "process_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Process names (case-insensitive exact match on `comm` or executable\nbasename) outside our own process tree that trigger auto-pause.",
+            "default": [
+              "ffmpeg"
+            ]
+          },
+          "protect_progress_pct": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Tasks at or above this completion percentage are not auto-interrupted.",
+            "default": 75,
+            "minimum": 0
+          },
+          "schedule_enabled": {
+            "type": "boolean",
+            "description": "Restrict scheduling to a daily local-time window.",
+            "default": false
+          },
+          "trigger_hits": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Consecutive busy samples required before pausing.",
+            "default": 2,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "BatchPreview": {
         "type": "object",
@@ -2262,6 +2499,25 @@
                 "$ref": "#/components/schemas/SpaceStatus"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Queue pause state changed (manual pause or automatic yield).",
+            "required": [
+              "status",
+              "event"
+            ],
+            "properties": {
+              "event": {
+                "type": "string",
+                "enum": [
+                  "queue_status"
+                ]
+              },
+              "status": {
+                "$ref": "#/components/schemas/QueueStatus"
+              }
+            }
           }
         ]
       },
@@ -2570,6 +2826,19 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "IgnoreAutoPauseRequest": {
+        "type": "object",
+        "required": [
+          "minutes"
+        ],
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -2996,6 +3265,15 @@
           }
         ]
       },
+      "PauseReason": {
+        "type": "string",
+        "description": "Why the scheduler is currently paused.",
+        "enum": [
+          "manual",
+          "auto_busy",
+          "scheduled"
+        ]
+      },
       "PendingReason": {
         "type": "string",
         "description": "Why a pending output is pending.",
@@ -3306,6 +3584,49 @@
           },
           "target": {
             "type": "string"
+          }
+        }
+      },
+      "QueuePauseRequest": {
+        "type": "object",
+        "required": [
+          "paused"
+        ],
+        "properties": {
+          "interrupt_running": {
+            "type": "boolean"
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        }
+      },
+      "QueueStatus": {
+        "type": "object",
+        "description": "Snapshot of whether the queue is paused and why, sent over `/api/system` and\n`Event::QueueStatus`.",
+        "required": [
+          "paused",
+          "reasons"
+        ],
+        "properties": {
+          "auto_busy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoBusyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PauseReason"
+            }
           }
         }
       },
@@ -4165,6 +4486,29 @@
         "type": "object",
         "description": "Server behaviour outside the encoding settings. Changes apply at once,\nexcept slot counts, which never interrupt running tasks (ADR 0003).",
         "properties": {
+          "auto_pause": {
+            "$ref": "#/components/schemas/AutoPausePolicy",
+            "description": "Automatic queue pause when external workloads (e.g. live transcoding)\nare detected.",
+            "default": {
+              "allow_end_hour": 7,
+              "allow_start_hour": 0,
+              "cooldown_secs": 90,
+              "cpu_enabled": false,
+              "cpu_high_pct": 75,
+              "cpu_low_pct": 50,
+              "cpu_trigger_hits": 4,
+              "enabled": false,
+              "interrupt_running": false,
+              "max_auto_interrupts": 2,
+              "poll_secs": 3,
+              "process_names": [
+                "ffmpeg"
+              ],
+              "protect_progress_pct": 75,
+              "schedule_enabled": false,
+              "trigger_hits": 2
+            }
+          },
           "cpu_slots": {
             "type": "integer",
             "format": "int32",
@@ -4502,7 +4846,8 @@
               "scorer",
               "dovi",
               "running_tasks",
-              "space"
+              "space",
+              "queue"
             ],
             "properties": {
               "dovi": {
@@ -4515,6 +4860,10 @@
                   "$ref": "#/components/schemas/EncoderProbe"
                 },
                 "description": "Startup trial encode of every encoder."
+              },
+              "queue": {
+                "$ref": "#/components/schemas/QueueStatus",
+                "description": "Queue pause state and active pause reasons."
               },
               "running_tasks": {
                 "type": "array",

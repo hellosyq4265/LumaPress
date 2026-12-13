@@ -2,7 +2,7 @@
   "name": "lumapress-web",
   "private": true,
   "license": "LicenseRef-PolyForm-Noncommercial-1.0.0",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite",

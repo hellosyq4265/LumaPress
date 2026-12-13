@@ -117,12 +117,20 @@ pub fn list(recycle: &Path) -> io::Result<Vec<RecycleEntry>> {
     };
     let mut entries = Vec::new();
     for item in read {
-        let path = item?.path();
+        let entry = item?;
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
         let Ok(bytes) = fs::read(path.join(ENTRY_FILE)) else {
             continue;
         };
         match serde_json::from_slice::<RecycleEntry>(&bytes) {
-            Ok(e) => entries.push(e),
+            Ok(e) if Some(e.id.as_str()) == entry.file_name().to_str() => entries.push(e),
+            Ok(e) => tracing::warn!(path = %path.display(), id = %e.id, "recycle entry id mismatch"),
             Err(err) => tracing::warn!(path = %path.display(), "unreadable recycle entry: {err}"),
         }
     }
@@ -145,6 +153,14 @@ pub fn empty(recycle: &Path) -> io::Result<Vec<RecycleEntry>> {
     remove_where(recycle, |_| true)
 }
 
+fn is_single_normal_component(id: &str) -> bool {
+    let mut comps = Path::new(id).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
 fn remove_where(
     recycle: &Path,
     pred: impl Fn(&RecycleEntry) -> bool,
@@ -152,7 +168,21 @@ fn remove_where(
     let mut removed = Vec::new();
     for entry in list(recycle)? {
         if pred(&entry) {
-            fs::remove_dir_all(recycle.join(&entry.id))?;
+            if !is_single_normal_component(&entry.id) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid recycle slot id: {}", entry.id),
+                ));
+            }
+            let slot = recycle.join(&entry.id);
+            let meta = fs::symlink_metadata(&slot)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("refusing to remove non-directory recycle slot: {}", slot.display()),
+                ));
+            }
+            fs::remove_dir_all(&slot)?;
             removed.push(entry);
         }
     }
@@ -231,5 +261,35 @@ mod tests {
         let b = new_slot(root.path(), &src).unwrap();
         assert_ne!(a.0, b.0);
         assert_eq!(a.1.file_name(), src.file_name());
+    }
+
+    #[test]
+    fn rejects_path_traversal_in_entry_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), "important").unwrap();
+
+        let recycle = dir.path().join(".recycle");
+        let slot = recycle.join("slot-1");
+        fs::create_dir_all(&slot).unwrap();
+        let evil = RecycleEntry {
+            id: "../outside".into(),
+            original_path: dir.path().join("a.mkv"),
+            file: slot.join("a.mkv"),
+            identity: FileIdentity {
+                dev: 1,
+                ino: 1,
+                size: 1,
+                mtime_ns: 1,
+            },
+            recycled_at: 1,
+            replaced_by: dir.path().join("a.mkv"),
+        };
+        write_entry(&slot, &evil).unwrap();
+        assert!(list(&recycle).unwrap().is_empty());
+        assert!(outside.join("keep.txt").exists());
+        assert!(!is_single_normal_component("../outside"));
+        assert!(is_single_normal_component("slot-1"));
     }
 }

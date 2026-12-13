@@ -3,6 +3,7 @@ import { defineComponent, h } from 'vue'
 import { mount } from '@vue/test-utils'
 import { NDialogProvider, NMessageProvider } from 'naive-ui'
 import type { Task } from '../api/types'
+import { queue } from '../stores/live'
 import { candidate, task } from '../test/fixtures'
 import TaskCard from './TaskCard.vue'
 
@@ -89,5 +90,12 @@ describe('TaskCard', () => {
   it('links the batch', async () => {
     const w = mountCard(task(7, { source: 'folder_batch', batch_id: 12 }))
     expect(w.text()).toContain('批次 #12')
+  })
+
+  it('shows queue paused tag on queued tasks when queue is paused', () => {
+    queue.value = { paused: true, reasons: ['manual'] }
+    const w = mountCard(task(9, { state: 'queued' }))
+    expect(w.text()).toContain('队列已暂停')
+    queue.value = { paused: false, reasons: [] }
   })
 })

@@ -141,6 +141,11 @@ impl Server {
             app.monitor.clone(),
             shutdown_rx.clone(),
         ));
+        tokio::spawn(crate::resource::run(
+            app.clone(),
+            app.resource.clone(),
+            shutdown_rx.clone(),
+        ));
         tokio::spawn(janitor::run(app.clone(), shutdown_rx.clone()));
 
         let state = ApiState {

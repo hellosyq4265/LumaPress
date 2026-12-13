@@ -40,6 +40,7 @@ use crate::{
     events::{Event, Events},
     group,
     model::{AttemptKind, PendingReason, Task, TaskKind, TaskProgress, TaskState},
+    pause::{AutoBusyStatus, PauseReason, PauseState, QueueStatus},
     space::{self, Gate, SpaceStatus},
 };
 
@@ -103,6 +104,27 @@ pub fn records_attempt(code: SkipCode) -> bool {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoInterruptPolicy {
+    pub max_interrupts: u32,
+    pub protect_progress_pct: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopReason {
+    UserCancel,
+    Yield,
+    Shutdown,
+}
+
+fn should_requeue(stop_reason: Option<StopReason>, stopping: &AtomicBool) -> bool {
+    match stop_reason {
+        Some(StopReason::UserCancel) => false,
+        Some(StopReason::Yield | StopReason::Shutdown) => true,
+        None => stopping.load(Ordering::SeqCst),
+    }
+}
+
 struct Running {
     quota: Quota,
     /// Transcode source and its size, counted against free space.
@@ -110,7 +132,15 @@ struct Running {
     observe: bool,
     recommend: bool,
     cancel: CancelToken,
+    stop_reason: Option<StopReason>,
+    settling: bool,
     progress: Option<TaskProgress>,
+}
+
+struct DispatchState {
+    running: HashMap<i64, Running>,
+    pause: PauseState,
+    auto_interrupts: HashMap<i64, u32>,
 }
 
 struct Inner {
@@ -120,7 +150,7 @@ struct Inner {
     available: Option<Vec<Encoder>>,
     /// Scratch space of recommendations, one directory per task.
     work_dir: PathBuf,
-    running: Mutex<HashMap<i64, Running>>,
+    state: Mutex<DispatchState>,
     /// Queued transcodes waiting for space, as of the last dispatch.
     space: Mutex<SpaceStatus>,
     wake: Notify,
@@ -141,13 +171,24 @@ impl Scheduler {
         available: Option<Vec<Encoder>>,
         work_dir: PathBuf,
     ) -> Self {
+        let manual_paused = match db.manual_paused() {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::error!("failed to read persisted manual_paused flag, failing closed: {e}");
+                true
+            }
+        };
         Self {
             inner: Arc::new(Inner {
                 db,
                 events,
                 available,
                 work_dir,
-                running: Mutex::new(HashMap::new()),
+                state: Mutex::new(DispatchState {
+                    running: HashMap::new(),
+                    pause: PauseState::new(manual_paused),
+                    auto_interrupts: HashMap::new(),
+                }),
                 space: Mutex::new(SpaceStatus::default()),
                 wake: Notify::new(),
                 finished: Notify::new(),
@@ -172,24 +213,124 @@ impl Scheduler {
     }
 
     pub fn is_running(&self, id: i64) -> bool {
-        self.inner.lock().contains_key(&id)
+        self.inner.lock().running.contains_key(&id)
     }
 
     pub fn progress(&self, id: i64) -> Option<TaskProgress> {
-        self.inner.lock().get(&id).and_then(|r| r.progress)
+        self.inner
+            .lock()
+            .running
+            .get(&id)
+            .and_then(|r| r.progress)
     }
 
     pub fn running_ids(&self) -> Vec<i64> {
-        self.inner.lock().keys().copied().collect()
+        self.inner.lock().running.keys().copied().collect()
     }
 
     /// Sources of the running transcodes and their sizes.
     pub fn running_sources(&self) -> Vec<(PathBuf, u64)> {
         self.inner
             .lock()
+            .running
             .values()
             .filter_map(|r| r.source.clone())
             .collect()
+    }
+
+    pub fn queue_status(&self) -> QueueStatus {
+        self.inner.lock().pause.status()
+    }
+
+    /// Updates a pause reason (`Manual`, `AutoBusy`, ...). When pausing with
+    /// `interrupt_running`, running tasks are marked `StopReason::Yield` and
+    /// cancelled so they return to `Queued`.
+    pub fn set_pause(
+        &self,
+        reason: PauseReason,
+        paused: bool,
+        interrupt_running: bool,
+    ) -> QueueStatus {
+        let (changed, was_paused, status) = {
+            let mut state = self.inner.lock();
+            let was_paused = state.pause.is_paused();
+            let changed = state.pause.set(reason, paused);
+            if paused && interrupt_running {
+                for r in state.running.values_mut() {
+                    if r.stop_reason.is_none() {
+                        r.stop_reason = Some(StopReason::Yield);
+                    }
+                    r.cancel.cancel();
+                }
+            }
+            (changed, was_paused, state.pause.status())
+        };
+        if changed {
+            self.inner
+                .events
+                .send(Event::QueueStatus { status: status.clone() });
+        }
+        if was_paused && !status.paused {
+            self.wake();
+        }
+        status
+    }
+
+    /// Updates `PauseReason::AutoBusy` together with its detail payload.
+    pub fn set_auto_busy(
+        &self,
+        paused: bool,
+        detail: Option<AutoBusyStatus>,
+        interrupt: Option<AutoInterruptPolicy>,
+    ) -> QueueStatus {
+        let (changed, was_paused, status) = {
+            let mut state = self.inner.lock();
+            let DispatchState {
+                running,
+                pause,
+                auto_interrupts,
+            } = &mut *state;
+            let was_paused = pause.is_paused();
+            let changed = pause.set_auto_busy(paused, detail);
+            if paused {
+                if let Some(pol) = interrupt.filter(|p| p.max_interrupts > 0) {
+                    for (&id, r) in running.iter_mut() {
+                        if r.stop_reason.is_some() || r.settling {
+                            continue;
+                        }
+                        if r.progress
+                            .and_then(|p| p.percent)
+                            .is_some_and(|pct| pct >= f64::from(pol.protect_progress_pct))
+                        {
+                            continue;
+                        }
+                        let count = auto_interrupts.get(&id).copied().unwrap_or(0);
+                        if count >= pol.max_interrupts {
+                            continue;
+                        }
+                        r.stop_reason = Some(StopReason::Yield);
+                        r.cancel.cancel();
+                        auto_interrupts.insert(id, count + 1);
+                    }
+                }
+            }
+            (changed, was_paused, pause.status())
+        };
+        if changed {
+            self.inner
+                .events
+                .send(Event::QueueStatus { status: status.clone() });
+        }
+        if was_paused && !status.paused {
+            self.wake();
+        }
+        status
+    }
+
+    /// Drops any tracked automatic interruption count for a cancelled or
+    /// deleted task so a reused SQLite row ID cannot inherit it.
+    pub fn forget_task(&self, id: i64) {
+        self.inner.lock().auto_interrupts.remove(&id);
     }
 
     pub fn space_status(&self) -> SpaceStatus {
@@ -201,14 +342,16 @@ impl Scheduler {
     }
 
     /// Cancels a running task; its state changes when the worker stops.
-    /// False if it is not running.
+    /// False if it is not running or is already settling.
     pub fn cancel_running(&self, id: i64) -> bool {
-        match self.inner.lock().get(&id) {
-            Some(r) => {
+        match self.inner.lock().running.get_mut(&id) {
+            Some(r) if !r.settling => {
+                // Upgrade any Yield to UserCancel so a user cancellation wins.
+                r.stop_reason = Some(StopReason::UserCancel);
                 r.cancel.cancel();
                 true
             }
-            None => false,
+            _ => false,
         }
     }
 
@@ -217,13 +360,19 @@ impl Scheduler {
     pub async fn shutdown(&self, grace: Duration) {
         self.inner.stopping.store(true, Ordering::SeqCst);
         self.wake();
-        for r in self.inner.lock().values() {
-            r.cancel.cancel();
+        {
+            let mut state = self.inner.lock();
+            for r in state.running.values_mut() {
+                if r.stop_reason.is_none() {
+                    r.stop_reason = Some(StopReason::Shutdown);
+                }
+                r.cancel.cancel();
+            }
         }
         let deadline = Instant::now() + grace;
         loop {
             let finished = self.inner.finished.notified();
-            if self.inner.lock().is_empty() {
+            if self.inner.lock().running.is_empty() {
                 return;
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -240,13 +389,38 @@ impl Scheduler {
             return Ok(());
         }
         let settings = inner.db.server_settings()?;
+        let scheduled_pause = if settings.auto_pause.schedule_enabled {
+            let hour = inner.db.local_hour()?;
+            !crate::resource::is_in_allowed_window(
+                hour,
+                settings.auto_pause.allow_start_hour,
+                settings.auto_pause.allow_end_hour,
+            )
+        } else {
+            false
+        };
         let queued = inner.db.queued()?;
-        let mut running = inner.lock();
+        let mut state = inner.lock();
+        let sched_changed = state.pause.set(PauseReason::Scheduled, scheduled_pause);
+        let sched_status = sched_changed.then(|| state.pause.status());
+        let blocked = inner.stopping.load(Ordering::SeqCst) || state.pause.is_paused();
+        if blocked {
+            drop(state);
+            if let Some(status) = sched_status {
+                inner.events.send(Event::QueueStatus { status });
+            }
+            return Ok(());
+        }
+        if let Some(status) = sched_status {
+            inner.events.send(Event::QueueStatus { status });
+        }
+        let running = &mut state.running;
         let used = |q: Quota| running.values().filter(|r| r.quota == q).count() as u32;
         let free_gpu = settings.gpu_slots.saturating_sub(used(Quota::Gpu));
         let free_cpu = settings.cpu_slots.saturating_sub(used(Quota::Cpu));
         let order: Vec<_> = queued
             .iter()
+            .filter(|t| !running.contains_key(&t.id))
             .map(|t| Waiting {
                 id: t.id,
                 quota: t.quota,
@@ -292,6 +466,22 @@ impl Scheduler {
         let mut observing = running.values().filter(|r| r.observe).count() as u32;
         let observed = inner.db.observed_count()?;
         for id in picked {
+            if settings.auto_pause.schedule_enabled {
+                let hour = inner.db.local_hour()?;
+                if !crate::resource::is_in_allowed_window(
+                    hour,
+                    settings.auto_pause.allow_start_hour,
+                    settings.auto_pause.allow_end_hour,
+                ) {
+                    let changed = state.pause.set(PauseReason::Scheduled, true);
+                    let status = changed.then(|| state.pause.status());
+                    drop(state);
+                    if let Some(status) = status {
+                        inner.events.send(Event::QueueStatus { status });
+                    }
+                    return Ok(());
+                }
+            }
             let task = queued
                 .iter()
                 .find(|t| t.id == id)
@@ -311,6 +501,8 @@ impl Scheduler {
                     observe,
                     recommend: task.kind == TaskKind::Recommend,
                     cancel: cancel.clone(),
+                    stop_reason: None,
+                    settling: false,
                     progress: None,
                 },
             );
@@ -327,8 +519,8 @@ impl Scheduler {
 }
 
 impl Inner {
-    fn lock(&self) -> MutexGuard<'_, HashMap<i64, Running>> {
-        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> MutexGuard<'_, DispatchState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn set_space(&self, status: SpaceStatus) {
@@ -367,8 +559,11 @@ impl Inner {
         if let Err(e) = settled {
             tracing::error!(id, "recording the task result failed: {e}");
         }
-        self.lock().remove(&id);
+        self.lock().running.remove(&id);
         if let Ok(Some(t)) = self.db.task(id) {
+            if !matches!(t.state, TaskState::Queued | TaskState::Running) {
+                self.lock().auto_interrupts.remove(&id);
+            }
             tracing::info!(id, state = ?t.state, "task finished");
             self.events.task_updated(&t);
         }
@@ -454,7 +649,7 @@ impl Inner {
     }
 
     fn send_progress(&self, progress: TaskProgress) {
-        if let Some(r) = self.lock().get_mut(&progress.id) {
+        if let Some(r) = self.lock().running.get_mut(&progress.id) {
             r.progress = Some(progress);
         }
         self.events.send(Event::TaskProgress(progress));
@@ -471,13 +666,22 @@ impl Inner {
         let id = task.id;
         let (identity, outcome) = match result {
             Ok(r) => r,
-            Err(_) if cancel.is_cancelled() && self.stopping.load(Ordering::SeqCst) => {
-                // Shutdown: back to the queue, restarted on the next start.
-                db.transition(id, TaskState::Running, TaskState::Queued)?;
+            Err(e)
+                if cancel.is_cancelled()
+                    && !matches!(e, TaskError::Pipeline(PipelineError::Publish(_))) =>
+            {
+                let mut state = self.lock();
+                let stop_reason = state.running.get(&id).and_then(|r| r.stop_reason);
+                if should_requeue(stop_reason, &self.stopping) {
+                    // Yield or shutdown: back to the queue without recording an attempt.
+                    db.requeue_interrupted(id)?;
+                } else {
+                    db.finish_task(id, TaskState::Cancelled, None, None)?;
+                }
+                if let Some(r) = state.running.get_mut(&id) {
+                    r.settling = true;
+                }
                 return Ok(());
-            }
-            Err(_) if cancel.is_cancelled() => {
-                return db.finish_task(id, TaskState::Cancelled, None, None);
             }
             Err(e) => {
                 tracing::warn!(id, "task failed: {e}");
@@ -670,12 +874,19 @@ impl Inner {
         let db = &self.db;
         let id = task.id;
         match result {
-            Err(_) if cancel.is_cancelled() && self.stopping.load(Ordering::SeqCst) => {
-                db.set_recommendation(id, None)?;
-                db.transition(id, TaskState::Running, TaskState::Queued)?;
+            Err(_) if cancel.is_cancelled() => {
+                let mut state = self.lock();
+                let stop_reason = state.running.get(&id).and_then(|r| r.stop_reason);
+                if should_requeue(stop_reason, &self.stopping) {
+                    db.requeue_interrupted(id)?;
+                } else {
+                    db.finish_task(id, TaskState::Cancelled, None, None)?;
+                }
+                if let Some(r) = state.running.get_mut(&id) {
+                    r.settling = true;
+                }
                 Ok(())
             }
-            Err(_) if cancel.is_cancelled() => db.finish_task(id, TaskState::Cancelled, None, None),
             Err(e) => {
                 tracing::warn!(id, "recommendation failed: {e}");
                 db.finish_task(id, TaskState::Failed, None, Some(&e.to_string()))
@@ -717,15 +928,19 @@ impl Inner {
         let id = task.id;
         let mut info = task.group.clone().expect("a 小组's recommendation");
         let failure = match result {
-            Err(_) if cancel.is_cancelled() && self.stopping.load(Ordering::SeqCst) => {
-                // Back to the queue; the transcodes keep waiting.
-                db.set_recommendation(id, None)?;
-                db.transition(id, TaskState::Running, TaskState::Queued)?;
-                return Ok(());
-            }
             Err(_) if cancel.is_cancelled() => {
-                db.finish_task(id, TaskState::Cancelled, None, None)?;
-                self.settle_transcodes(id, None, TaskState::Cancelled, None)?;
+                let mut state = self.lock();
+                let stop_reason = state.running.get(&id).and_then(|r| r.stop_reason);
+                if should_requeue(stop_reason, &self.stopping) {
+                    // Back to the queue; the transcodes keep waiting.
+                    db.requeue_interrupted(id)?;
+                } else {
+                    db.finish_task(id, TaskState::Cancelled, None, None)?;
+                    self.settle_transcodes(id, None, TaskState::Cancelled, None)?;
+                }
+                if let Some(r) = state.running.get_mut(&id) {
+                    r.settling = true;
+                }
                 return Ok(());
             }
             Err(e) => e.to_string(),
@@ -908,5 +1123,245 @@ mod tests {
         assert!(!records_attempt(SkipCode::DoviToolUnavailable));
         assert!(records_attempt(SkipCode::Hdr));
         assert!(records_attempt(SkipCode::StreamNotSupportedInContainer));
+    }
+
+    fn test_db() -> Arc<Db> {
+        Arc::new(Db::open_in_memory().unwrap())
+    }
+
+    fn dummy_task(path: &str, kind: TaskKind) -> crate::model::NewTask {
+        use lumapress_core::settings::SettingsSnapshot;
+        crate::model::NewTask {
+            kind,
+            source: crate::model::TaskSource::Manual,
+            batch_id: None,
+            monitor_id: None,
+            path: PathBuf::from(path),
+            force: false,
+            snapshot: SettingsSnapshot::default(),
+            recommend: None,
+        }
+    }
+
+    #[test]
+    fn pause_gate_blocks_dispatch_until_all_reasons_cleared() {
+        let db = test_db();
+        let events = Events::default();
+        let sched = Scheduler::new(db.clone(), events, None, PathBuf::from("work"));
+        let t = db.insert_task(&dummy_task("a.mkv", TaskKind::Transcode)).unwrap();
+
+        sched.set_pause(PauseReason::Manual, true, false);
+        sched.set_pause(PauseReason::AutoBusy, true, false);
+        sched.dispatch().unwrap();
+        assert_eq!(db.task(t.id).unwrap().unwrap().state, TaskState::Queued);
+
+        // Clearing AutoBusy alone keeps the queue paused.
+        let status = sched.set_pause(PauseReason::AutoBusy, false, false);
+        assert!(status.paused);
+        sched.dispatch().unwrap();
+        assert_eq!(db.task(t.id).unwrap().unwrap().state, TaskState::Queued);
+    }
+
+    #[test]
+    fn yield_upgrades_to_user_cancel_and_requeue_keeps_group_children() {
+        use crate::group::{CandidateStrategy, GroupInfo, GroupRecommend};
+        use crate::model::NewGroup;
+
+        let db = test_db();
+        let events = Events::default();
+        let sched = Scheduler::new(db.clone(), events, None, PathBuf::from("work"));
+
+        // 1. Yield -> UserCancel upgrade on a running entry.
+        let cancel = CancelToken::default();
+        sched.inner.lock().running.insert(
+            99,
+            Running {
+                quota: Quota::Cpu,
+                source: None,
+                observe: false,
+                recommend: false,
+                cancel: cancel.clone(),
+                stop_reason: None,
+                settling: false,
+                progress: None,
+            },
+        );
+        sched.set_pause(PauseReason::Manual, true, true);
+        assert_eq!(sched.inner.lock().running.get(&99).unwrap().stop_reason, Some(StopReason::Yield));
+        assert!(cancel.is_cancelled());
+        assert!(sched.cancel_running(99));
+        assert_eq!(
+            sched.inner.lock().running.get(&99).unwrap().stop_reason,
+            Some(StopReason::UserCancel)
+        );
+        sched.inner.lock().running.remove(&99);
+
+        // 2. Group recommendation settled with Yield keeps child transcodes awaiting_recommend.
+        let (_, tasks) = db
+            .insert_groups(
+                std::path::Path::new("dir"),
+                &[NewGroup {
+                    info: GroupInfo {
+                        dir: PathBuf::from("dir"),
+                        width: 1920,
+                        height: 1080,
+                        range: "SDR".into(),
+                        options: GroupRecommend {
+                            target_vmaf: 95.0,
+                            strategy: CandidateStrategy::Balanced,
+                        },
+                        pick: None,
+                    },
+                    fingerprint: "fp".into(),
+                    recommend: dummy_task("dir/a.mkv", TaskKind::Recommend),
+                    transcodes: vec![dummy_task("dir/b.mkv", TaskKind::Transcode)],
+                }],
+            )
+            .unwrap();
+        let rec_id = tasks[0].id;
+        let child_id = tasks[1].id;
+        assert!(db.mark_running(rec_id, false).unwrap());
+
+        let rec_cancel = CancelToken::default();
+        rec_cancel.cancel();
+        sched.inner.lock().running.insert(
+            rec_id,
+            Running {
+                quota: Quota::Cpu,
+                source: None,
+                observe: false,
+                recommend: true,
+                cancel: rec_cancel.clone(),
+                stop_reason: Some(StopReason::Yield),
+                settling: false,
+                progress: None,
+            },
+        );
+        let rec_task = db.task(rec_id).unwrap().unwrap();
+        sched
+            .inner
+            .settle_recommend(&rec_task, &rec_cancel, Err(TaskError::Other("cancelled".into())))
+            .unwrap();
+        assert_eq!(db.task(rec_id).unwrap().unwrap().state, TaskState::Queued);
+        assert_eq!(
+            db.task(child_id).unwrap().unwrap().state,
+            TaskState::AwaitingRecommend
+        );
+        assert!(!sched.cancel_running(rec_id));
+        sched.inner.lock().running.remove(&rec_id);
+
+        // 3. Publish errors are preserved as Failed even if Yield cancelled the token.
+        let pub_task_row = db
+            .insert_task(&dummy_task("pub.mkv", TaskKind::Transcode))
+            .unwrap();
+        assert!(db.mark_running(pub_task_row.id, false).unwrap());
+        let pub_cancel = CancelToken::default();
+        pub_cancel.cancel();
+        sched.inner.lock().running.insert(
+            pub_task_row.id,
+            Running {
+                quota: Quota::Cpu,
+                source: None,
+                observe: false,
+                recommend: false,
+                cancel: pub_cancel.clone(),
+                stop_reason: Some(StopReason::Yield),
+                settling: false,
+                progress: None,
+            },
+        );
+        let pub_task = db.task(pub_task_row.id).unwrap().unwrap();
+        sched
+            .inner
+            .settle(
+                &pub_task,
+                &pub_cancel,
+                Err(TaskError::Pipeline(PipelineError::Publish(
+                    lumapress_core::publish::PublishError::TargetExists(PathBuf::from("pub.mkv")),
+                ))),
+            )
+            .unwrap();
+        assert_eq!(
+            db.task(pub_task_row.id).unwrap().unwrap().state,
+            TaskState::Failed
+        );
+        sched.inner.lock().running.remove(&pub_task_row.id);
+
+        // 4. AutoInterruptPolicy protects high-progress tasks and caps repeat auto-interrupts.
+        let low_cancel = CancelToken::default();
+        let high_cancel = CancelToken::default();
+        sched.inner.lock().running.insert(
+            201,
+            Running {
+                quota: Quota::Cpu,
+                source: None,
+                observe: false,
+                recommend: false,
+                cancel: low_cancel.clone(),
+                stop_reason: None,
+                settling: false,
+                progress: Some(TaskProgress {
+                    id: 201,
+                    out_time_s: 10.0,
+                    duration_s: Some(100.0),
+                    percent: Some(10.0),
+                    speed: None,
+                    recommend: None,
+                    predict: None,
+                }),
+            },
+        );
+        sched.inner.lock().running.insert(
+            202,
+            Running {
+                quota: Quota::Cpu,
+                source: None,
+                observe: false,
+                recommend: false,
+                cancel: high_cancel.clone(),
+                stop_reason: None,
+                settling: false,
+                progress: Some(TaskProgress {
+                    id: 202,
+                    out_time_s: 80.0,
+                    duration_s: Some(100.0),
+                    percent: Some(80.0),
+                    speed: None,
+                    recommend: None,
+                    predict: None,
+                }),
+            },
+        );
+        let pol = AutoInterruptPolicy {
+            max_interrupts: 1,
+            protect_progress_pct: 75,
+        };
+        sched.set_auto_busy(true, None, Some(pol));
+        assert!(low_cancel.is_cancelled());
+        assert!(!high_cancel.is_cancelled());
+
+        // Second auto-interrupt for task 201 is blocked by max_interrupts = 1.
+        let low_cancel2 = CancelToken::default();
+        sched.inner.lock().running.insert(
+            201,
+            Running {
+                quota: Quota::Cpu,
+                source: None,
+                observe: false,
+                recommend: false,
+                cancel: low_cancel2.clone(),
+                stop_reason: None,
+                settling: false,
+                progress: None,
+            },
+        );
+        sched.set_auto_busy(true, None, Some(pol));
+        assert!(!low_cancel2.is_cancelled());
+
+        // Manual immediate yield still interrupts regardless of auto caps.
+        sched.set_pause(PauseReason::Manual, true, true);
+        assert!(low_cancel2.is_cancelled());
+        assert!(high_cancel.is_cancelled());
+        sched.inner.lock().running.clear();
     }
 }
